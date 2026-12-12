@@ -152,6 +152,7 @@ public sealed partial class HeistModule : IModule
             return true;
         });
         GameEvents.ItemUse.Add(id, (player, row, item, type) => UseHeistCoin(module, player, row, item, type));
+        GameEvents.VendorRecipe.Add(id, SellTargets);
         GameEvents.PlayerLeaving.Add(id, (player, _) => CloseMarkerPortal(player));
 
         GameEvents.HideoutReady.Add(id, async player =>
@@ -296,6 +297,24 @@ public sealed partial class HeistModule : IModule
         if (!MarkerPortals.TryGetValue(player, out var box)) return;
         MarkerPortals.Remove(player);
         await global::Game.RemoveCustomPortal(player, box.Value);
+    }
+
+    // Faustus, the Fence pays a regular target's worth in Rogue's Markers (HeistTables.TargetValueKey, set when it was
+    // taken). Quest targets carry no worth and other vendors price targets as anything else.
+    static void SellTargets(VendorRecipeContext sale)
+    {
+        SpawnedNpc? npc;
+        lock (sale.Player.Npcs) npc = sale.Player.Npcs.GetValueOrDefault(sale.Player.TalkingTo);
+        if (npc?.Npc.Id != HeistTables.FenceNpc || sale.Catalog.Find(HeistTables.HeistCoinPath) is not { Supported: true } coin) return;
+        foreach (var offered in sale.Offered)
+        {
+            if (offered.Item.ContentData?.GetValueOrDefault(HeistTables.TargetValueKey) is not { } text
+                || !int.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, out int value) || value <= 0
+                || !sale.TryConsume(offered.Id, offered.Item.StackSize)) continue;
+            int stack = Math.Max(1, (int)coin.MaxStack);
+            for (int left = value; left > 0; left -= stack)
+                sale.AddReward(ItemCatalog.Create(coin) with { StackSize = (ushort)Math.Min(left, stack) }, "Heist target");
+        }
     }
 
     static async Task<bool> UseHeistCoin(IModuleContext module, Player player, byte row, InventoryItem item, ItemCatalog.BaseType type)
