@@ -67,11 +67,15 @@ public sealed record HeistWingRoute(int Intro, bool Flipped, IReadOnlyList<Heist
         var main = Pack(intro, ref random, rooms, entrance, flipped, ClientTables.Table("HeistRooms")[goal], length);
         if (!includeBranches || main is null) return main;
         var path = main.Rooms.ToList();
-        // 0x141f417b0 counts the job at the objective against the inbound obstacles.
+        // 0x141f417b0 counts a placed room's jobs against the obstacles: a regular goal's inbound job
+        // uses one, and a quest goal room has no job.
+        var goalRoom = ClientTables.Table("HeistRooms")[goal];
+        int incomingLeft = goalRoom.IntOrNull("HeistJobsKey1") is null ? incoming : incoming - 1;
+        int outgoingLeft = goalRoom.IntOrNull("HeistJobsKey2") is null ? outgoing : outgoing - 1;
         var doors = ClientTables.Table("HeistDoors").Where(r => r.IntOrNull("HeistAreasKey") != area
             && (r.IntOrNull("HeistJobsKey1") == job || r.IntOrNull("HeistJobsKey2") == job)).ToArray();
-        Obstacles(ref random, rooms, path, doors, incoming - 1, inDoors, "HeistJobsKey1", job);
-        Obstacles(ref random, rooms, path, doors, outgoing, outDoors, "HeistJobsKey2", job);
+        Obstacles(ref random, rooms, path, doors, incomingLeft, inDoors, "HeistJobsKey1", job);
+        Obstacles(ref random, rooms, path, doors, outgoingLeft, outDoors, "HeistJobsKey2", job);
         var sides = rooms.Where(r => r.Int("__col5") == 3).ToArray();
         var rewards = ClientTables.Table("HeistChestRewardTypes").Where(r => r.Int("MinLevel") <= level
             && r.Int("MaxLevel") >= level && r.Int("__col11") != 2 && r.Int("Weight") > 0
