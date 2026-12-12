@@ -25,35 +25,54 @@ public sealed record HeistWingRoute(int Intro, bool Flipped, IReadOnlyList<Heist
         return intro;
     }
 
-    // Regular contract, wing zero. The factory at 0x141d92b30 defaults to generation format 1.
+    // Wing zero of a regular contract, or of a quest contract (quest = its HeistQuestContracts row, 0x141f3da40's
+    // contract argument). The factory at 0x141d92b30 defaults to generation format 1.
     // 0x1424c2700 selects the last matching level. 0x141f44270 seeds each wing separately.
-    public static HeistWingRoute? Build(int area, int level, uint seed, int job, bool includeBranches = false, int questGoal = -1)
+    public static HeistWingRoute? Build(int area, int level, uint seed, int job, bool includeBranches = false, ClientRow? quest = null)
     {
         var generation = ClientTables.Table("HeistGeneration").Where(r => r.Int("__col1") == 1
             && r.Int("Level") <= level).ToArray();
         if (generation.Length == 0) return null;
         var row = generation[^1];
         var random = new TinyMt(seed, 0u);
+        // A quest can skip the inbound (+0x6d) or outbound (+0x6e) obstacles, and fix the inbound count and
+        // main path length (u32 +0x74, which the schema splits across __col13 and __col14) and the inbound
+        // doors (+0xe6).
+        bool noInbound = false, noOutbound = false, noSides = false;
+        int fixedCount = 0, fixedDoors = 0, goal = -1, fixedEntrance = -1, fixedIntro = -1;
+        if (quest is { } q)
+        {
+            (noInbound, noOutbound, noSides) = (q.Int("__col10") != 0, q.Int("__col11") != 0, q.Int("__col26") != 0);
+            fixedCount = (int)((uint)q.Int("__col13") >> 8 | (uint)q.Int("__col14") << 24);
+            fixedDoors = q.Int("__col28");
+            (goal, fixedEntrance, fixedIntro) = (q.IntOrNull("HeistRoomsKey1") ?? -1, q.IntOrNull("HeistRoomsKey2") ?? -1,
+                q.IntOrNull("HeistIntroAreasKey") ?? -1);
+        }
         // 0x141f3da40 draws the four job obstacle counts before choosing the entrance.
         // A fixed range consumes no draw. Later placement uses these counts for rooms and doors.
-        int incoming = random.Range(row.Int("__col6"), row.Int("__col7"));
-        int inDoors = random.Range(row.Int("__col17"), row.Int("__col18"));
-        int outgoing = random.Range(row.Int("__col8"), row.Int("__col9"));
-        int outDoors = random.Range(row.Int("__col19"), row.Int("__col20"));
+        int incoming = noInbound ? 0 : fixedCount != 0 ? fixedCount : random.Range(row.Int("__col6"), row.Int("__col7"));
+        int inDoors = noInbound ? 0 : fixedDoors != 0 ? fixedDoors : random.Range(row.Int("__col17"), row.Int("__col18"));
+        int outgoing = noOutbound ? 0 : random.Range(row.Int("__col8"), row.Int("__col9"));
+        int outDoors = noOutbound ? 0 : random.Range(row.Int("__col19"), row.Int("__col20"));
 
         // 0x141f40c90 indexes rooms by local id. +0x55 excludes quest overrides.
         var rooms = ClientTables.Table("HeistRooms").By("HeistAreasKey")[area]
             .Where(r => r.Int("__col11") == 0).OrderBy(r => r.Int("Id")).ToArray();
-        var entrances = rooms.Where(r => r.Int("__col5") == 0).ToArray();
-        if (entrances.Length == 0) return null;
-        var entrance = entrances[random.Range(0, entrances.Length - 1)];
+        // A quest's entrance (HeistRoomsKey2, +0xea) replaces the draw.
+        ClientRow entrance;
+        if (fixedEntrance >= 0) entrance = ClientTables.Table("HeistRooms")[fixedEntrance];
+        else
+        {
+            var entrances = rooms.Where(r => r.Int("__col5") == 0).ToArray();
+            if (entrances.Length == 0) return null;
+            entrance = entrances[random.Range(0, entrances.Length - 1)];
+        }
         bool flipped = (random.Next() & 1) != 0;
 
         // The regular goal pool in 0x141f41fe0 uses a weight-100 reservoir over matching job rooms.
-        // A quest contract's room (HeistQuestContracts.HeistRoomsKey1, contract +0x4d) is the goal without a draw.
-        int goal = questGoal;
+        // A quest contract's room (HeistRoomsKey1, +0x4d) is the goal without a draw.
         uint total = 0;
-        foreach (var room in questGoal >= 0 ? [] : rooms)
+        foreach (var room in goal >= 0 ? [] : rooms)
         {
             if (room.Int("__col5") != 1 || room.Int("__col10") != 0
                 || job != room.IntOrNull("HeistJobsKey1")) continue;
@@ -61,8 +80,9 @@ public sealed record HeistWingRoute(int Intro, bool Flipped, IReadOnlyList<Heist
             if (random.Pick(total) < 100) goal = room.Index;
         }
         if (goal < 0) return null;
-        int length = random.Range(row.Int("__col2"), row.Int("__col3"));
-        int intro = IntroFor(area, level, seed);
+        int length = fixedCount != 0 ? fixedCount : random.Range(row.Int("__col2"), row.Int("__col3"));
+        // 0x141f44270: a quest's introduction (HeistIntroAreasKey, +0xd6) replaces the draw.
+        int intro = fixedIntro >= 0 ? fixedIntro : IntroFor(area, level, seed);
         if (intro < 0) return null;
         var main = Pack(intro, ref random, rooms, entrance, flipped, ClientTables.Table("HeistRooms")[goal], length);
         if (!includeBranches || main is null) return main;
@@ -81,6 +101,7 @@ public sealed record HeistWingRoute(int Intro, bool Flipped, IReadOnlyList<Heist
             && r.Int("MaxLevel") >= level && r.Int("__col11") != 2 && r.Int("Weight") > 0
             && r.Ints("HeistJobsKey").Contains(job)).ToArray();
         int count = random.Range(row.Int("__col4"), row.Int("__col5"));
+        if (noSides) count = 0; // +0xd5 caps the side rooms at none.
         if (sides.Length == 0 || rewards.Length == 0) return null;
         var table = ClientTables.Table("HeistRooms");
         var occupied = path.SelectMany(r =>

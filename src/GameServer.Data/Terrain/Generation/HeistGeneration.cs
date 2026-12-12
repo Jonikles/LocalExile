@@ -17,18 +17,18 @@ sealed class HeistGeneration
     public static bool Supports(ReadOnlySpan<byte> state) =>
         state is [_, _, _, _, 1, var row, var objective, 1, 3, <= 8, >= 1 and <= 5, 1, < 11, 0, 1, _, 0, 0] && state[12] == state[15]
         && (row is <= 3 or (>= 5 and <= 9) ? objective < 41 && state[12] < 9
-            : QuestGoal(row) is not null && objective < ClientTables.TableOrEmpty("HeistObjectives").Count);
+            : Quest(row) is not null && objective < ClientTables.TableOrEmpty("HeistObjectives").Count);
 
-    // A quest contract's fixed goal room; -1 when it draws one (Trial Run); null for a regular contract.
-    static int? QuestGoal(int contractRow) => ClientTables.TableOrEmpty("HeistQuestContracts")
-        .Where(q => q.IntOrNull("HeistContractsKey") == contractRow).Select(q => (int?)(q.IntOrNull("HeistRoomsKey1") ?? -1)).FirstOrDefault();
+    // A quest contract's HeistQuestContracts row; null for a regular contract.
+    static ClientRow? Quest(int contractRow) => ClientTables.TableOrEmpty("HeistQuestContracts")
+        .Where(q => q.IntOrNull("HeistContractsKey") == contractRow).Select(q => (ClientRow?)q).FirstOrDefault();
 
     public HeistGeneration(AreaInfo area, byte[] state)
     {
         uint seed = BinaryPrimitives.ReadUInt32LittleEndian(state);
         biome = ClientTables.Table("HeistAreas")[ClientTables.Table("HeistContracts")[state[5]].Int("HeistAreasKey")];
         if (!biome.Ints("WorldAreasKeys").Contains(area.WorldAreaRow)) throw new InvalidDataException("Wrong Heist area");
-        route = HeistWingRoute.Build(biome.Index, area.Level, seed, state[9], true, QuestGoal(state[5]) ?? -1)
+        route = HeistWingRoute.Build(biome.Index, area.Level, seed, state[9], true, Quest(state[5]))
             ?? throw new InvalidDataException("Cannot place the contract's wing");
         intro = ClientTables.Table("HeistIntroAreas")[route.Intro];
         min = (route.Rooms.Min(r => r.Origin.X), route.Rooms.Min(r => r.Origin.Y));

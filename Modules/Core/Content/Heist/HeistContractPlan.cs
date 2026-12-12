@@ -25,8 +25,7 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
         if (!LevelGenerator.ProvidesLayout(HeistTables.HeistPluginId, state)) return null;
         uint seed = BinaryPrimitives.ReadUInt32LittleEndian(state);
         int biome = ClientTables.Table("HeistContracts")[state[5]].Int("HeistAreasKey");
-        var route = HeistWingRoute.Build(biome, level, seed, state[9], includeBranches: true,
-            questGoal: QuestRow(state[5])?.IntOrNull("HeistRoomsKey1") ?? -1);
+        var route = HeistWingRoute.Build(biome, level, seed, state[9], includeBranches: true, quest: QuestRow(state[5]));
         return route is null ? null : new(area, level, seed, state[5], state[6],
             new(true, [new(state[9], state[10])], [state[12]], []), route);
     }
@@ -117,7 +116,6 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
         var (data, area, contractRow) = contract;
         // A contract that names its rogue is signed with that rogue only. Only quest contracts name Adiyah or Kurai.
         if (data[7] == 1 ? rogue != data[10] : !HeistTables.IsHiredRogue(rogue)) return null;
-        int questGoal = QuestRow(contractRow)?.IntOrNull("HeistRoomsKey1") ?? -1;
         byte level = data[4];
         // 0x1424c2610 walks the area's *ordered* list. Some ids end in an underscore.
         string? destination = null;
@@ -130,7 +128,7 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
         if (destination is null) return null;
         uint seed = BinaryPrimitives.ReadUInt32LittleEndian(data);
         var wing = new HeistWing(true, [new(data[8], data[9])], crew, []);
-        if (HeistWingRoute.Build(area.Index, level, seed, data[8], includeBranches: true, questGoal: questGoal) is not { } route)
+        if (HeistWingRoute.Build(area.Index, level, seed, data[8], includeBranches: true, quest: QuestRow(contractRow)) is not { } route)
             return null;
         return new(destination, level, seed, contractRow, data[5], wing, route);
     }
