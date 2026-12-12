@@ -14,14 +14,17 @@ static class HeistTrip
     const string Slot = "Heist.slot", Payload = "Heist.payload", Cost = "Heist.cost";
     static readonly ConditionalWeakTable<MapDevice.Run, HeistContractPlan> Plans = new();
 
-    // A signed contract opens the harbour's mission portal and the heist starts when it is clicked. hub_1.arm places
-    // Heist/Objects/MissionEntryPortal (AdiyahPortal/rig_no_legs.ao) at room cell (152, 289) and the room stands at
-    // (92, 92) unturned (TownNpcs); MicrotransactionPortalVariations[144].Index = 145 draws the same Adiyah portal.
+    // A signed contract opens the harbour's mission portal and the heist starts when it is clicked: retail's own
+    // Heist/Objects/MissionEntryPortal, which hub_1.arm places at room cell (152, 289) unturned (the room stands at (92, 92)).
+    // Created in shared state open = 1, its create_state_open_1 shows it standing open (animation 0, the idle loop) at once,
+    // where a map portal's listing plays the Adiyah portal's 1.43 s townportalopen first (rig.amd). Its Render lifts the
+    // label to selection_height_override 270, and Targetable needs the player's HeistMissionPortalOpen quest flag.
+    const string LaunchType = "Metadata/Terrain/Leagues/Heist/Objects/MissionEntryPortal", LaunchFlag = "HeistMissionPortalOpen";
+    static readonly uint LaunchTypeHash = InstanceEntities.ObjectTypeHash(LaunchType);
     const int LaunchX = 92 + 152, LaunchY = 92 + 289;
-    const ushort LaunchVariation = 145;
     // Positioned rotation turns counter-clockwise on screen (live: +45° turned the portal left), so a right turn is negative.
     const float LaunchRotation = -45 * MathF.PI / 180;
-    sealed record Launch(uint Id, int X, int Y, ushort Area, uint Seed, MapDevice.Run Run);
+    sealed record Launch(uint Id, int X, int Y, ushort Area, uint Seed, MapDevice.Run Run, byte Machine, StateMachineData States);
     static readonly ConditionalWeakTable<Player, Launch> Launches = new();
 
     static HeistContractPlan? Plan(MapDevice.Run? run)
@@ -105,39 +108,39 @@ static class HeistTrip
     static async Task<bool> OpenLaunch(Player player, ushort area, uint seed, MapDevice.Run run)
     {
         await CloseLaunch(player);
-        var (x, y) = player.Layout.Near((LaunchX, LaunchY));
+        var info = QuestObjectTypes.Find(LaunchType);
+        var typeRow = ObjectTypes.All().FirstOrDefault(t => t.Type == LaunchType);
+        if (info is null || typeRow.Type is null || !QuestObject.CanSerialize(info.Components, true)
+            || ObjectTypes.StateMachine(typeRow.Row, ObjectTypes.SharedStates()) is not { } states
+            || info.Components.ToList().IndexOf("StateMachine") is not (>= 0 and var machine)) return false;
+        var placed = player.Layout.Level?.RoomObjects.FirstOrDefault(o => o.Type == LaunchType);
+        var (x, y) = placed is not null ? (placed.X, placed.Y) : player.Layout.Near((LaunchX, LaunchY));
+        float rotation = (placed?.Rotation ?? 0) + LaunchRotation;
+        float? z = placed is not null && !float.IsNaN(placed.Z) ? placed.Z : null;
+        var open = states.Set("open", 1);
+        await SetQuestFlags(player, [LaunchFlag]);
         uint id = player.Instance.World.TakeObjectId();
-        if (!await SendWorldCreate(player, id, () => InstanceEntities.CreateObject(id, InstanceEntities.ObjectTypeHash(MapPortalObject.MetadataPath),
-            new MapPortalObject(x, y, -1, MapPortalType, Open: 1, Rotation: LaunchRotation).Blob()),
-            $"0x02bb Heist mission portal 0x{id:x} at ({x}, {y})", wake: true, awaitBirth: false)) return false;
-        var launch = new Launch(id, x, y, area, seed, run);
-        Launches.AddOrUpdate(player, launch);
-        // Listed a couple of lockstep frames after its create and once more, with a Portal Scroll's delays (the player
-        // stands in the harbour, no area load to wait for), so the client plays the opening at once (ListPortal).
-        _ = AreaFrames.Start(async () =>
+        var obj = new QuestObject(x, y, info.Components, rotation, z) { StateMachine = open, InteractionFlags = 1 };
+        if (!await SendWorldCreate(player, id, () => InstanceEntities.CreateObject(id, LaunchTypeHash, obj.Blob()),
+            $"0x02bb Heist mission portal 0x{id:x} at ({x}, {y})", wake: true, awaitBirth: false))
         {
-            try
-            {
-                foreach (int ms in new[] { PortalScrollListMs, PortalScrollRelistMs })
-                {
-                    await AreaDelay(player, ms / 1000.0);
-                    if (!Launches.TryGetValue(player, out var open) || open != launch || player.LeavingArea) return;
-                    await Send(player, InstanceMapDevice.Portals(0, [new(id, area, CharacterName(player), Variation: LaunchVariation)]),
-                        $"0x008f Heist mission portal 0x{id:x} leads to 0x{area:x4}");
-                }
-            }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { }
-        });
+            await SetQuestFlags(player, [LaunchFlag], on: false);
+            return false;
+        }
+        Launches.AddOrUpdate(player, new Launch(id, x, y, area, seed, run, (byte)machine, open));
         return true;
     }
 
+    // Shared state open = 0 plays its closing (animation 1) and turns its targeting and map marker off.
     static async Task CloseLaunch(Player player)
     {
         if (!Launches.TryGetValue(player, out var launch)) return;
         Launches.Remove(player);
         if (player.Closed || player.LeavingArea) return;
-        await Send(player, InstanceMapDevice.Portals(0, [new(launch.Id, 0)]), $"0x008f Heist mission portal 0x{launch.Id:x} closed");
-        RemoveAfterDelay(player, launch.Id, 0.5, $"0x02bd remove Heist mission portal 0x{launch.Id:x}");
+        await SetQuestFlags(player, [LaunchFlag], on: false);
+        await SendWorldRecord(player, launch.Id, InstanceEntities.StateMachineUpdate(launch.Id, launch.Machine, launch.States.Set("open", 0)),
+            $"0x02bc Heist mission portal 0x{launch.Id:x} closed");
+        RemoveAfterDelay(player, launch.Id, 1.5, $"0x02bd remove Heist mission portal 0x{launch.Id:x}");
     }
 
     public static void Register(IModuleContext module)
@@ -155,6 +158,7 @@ static class HeistTrip
             if (!await WorldOf(player).WalkUpTo(launch.X, launch.Y, 10, at)) return true;
             if (!Launches.TryGetValue(player, out var still) || still != launch || player.PendingTransfer is not null) return true;
             Launches.Remove(player);
+            await SetQuestFlags(player, [LaunchFlag], on: false);
             await ChangeArea(player, new PendingTransfer(launch.Area, 0, New: true, AtSpawn: true)
             {
                 Map = launch.Run, Seed = launch.Seed, TransitionType = InstanceTransfer.TransitionMapPortal,
