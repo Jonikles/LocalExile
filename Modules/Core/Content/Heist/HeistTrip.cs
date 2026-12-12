@@ -13,6 +13,15 @@ static class HeistTrip
     const string Slot = "Heist.slot", Payload = "Heist.payload", Cost = "Heist.cost";
     static readonly ConditionalWeakTable<MapDevice.Run, HeistContractPlan> Plans = new();
 
+    // A signed contract opens the harbour's mission portal and the heist starts when it is clicked. hub_1.arm places
+    // Heist/Objects/MissionEntryPortal (AdiyahPortal/rig_no_legs.ao) at room cell (152, 289) and the room stands at
+    // (92, 92) unturned (TownNpcs); MicrotransactionPortalVariations[144].Index = 145 draws the same Adiyah portal.
+    const int LaunchX = 92 + 152, LaunchY = 92 + 289;
+    const ushort LaunchVariation = 145;
+    const float LaunchRotation = 15 * MathF.PI / 180;
+    sealed record Launch(uint Id, int X, int Y, ushort Area, uint Seed, MapDevice.Run Run);
+    static readonly ConditionalWeakTable<Player, Launch> Launches = new();
+
     static HeistContractPlan? Plan(MapDevice.Run? run)
     {
         if (run?.ContentData?.GetValueOrDefault(StateKey) is not { } hex) return null;
@@ -82,11 +91,44 @@ static class HeistTrip
         Plans.Add(run, plan);
         module.Log($"{run.Owner}: signing contract {plan.ContractRow}, {plan.Area} level {plan.AreaLevel}, seed {plan.Seed}, "
             + $"rogue {plan.Wing.Crew[0]}, objective {plan.Objective}, {cost} Markers due on arrival");
-        await ChangeArea(player, new PendingTransfer(area, 0, New: true, AtSpawn: true)
+        return await OpenLaunch(player, area, seed, run);
+    }
+
+    static async Task<bool> OpenLaunch(Player player, ushort area, uint seed, MapDevice.Run run)
+    {
+        await CloseLaunch(player);
+        var (x, y) = player.Layout.Near((LaunchX, LaunchY));
+        uint id = player.Instance.World.TakeObjectId();
+        if (!await SendWorldCreate(player, id, () => InstanceEntities.CreateObject(id, InstanceEntities.ObjectTypeHash(MapPortalObject.MetadataPath),
+            new MapPortalObject(x, y, -1, MapPortalType, Open: 1, Rotation: LaunchRotation).Blob()),
+            $"0x02bb Heist mission portal 0x{id:x} at ({x}, {y})", wake: true, awaitBirth: false)) return false;
+        var launch = new Launch(id, x, y, area, seed, run);
+        Launches.AddOrUpdate(player, launch);
+        // Listed after its create, as a Portal Scroll's, so the client plays the opening (ListPortal).
+        _ = AreaFrames.Start(async () =>
         {
-            Map = run, Seed = seed, TransitionType = InstanceTransfer.TransitionMapPortal,
-        }, "Heist contract");
+            try
+            {
+                foreach (int ms in new[] { MapPortalEntryMs, MapPortalRelistMs })
+                {
+                    await AreaDelay(player, ms / 1000.0);
+                    if (!Launches.TryGetValue(player, out var open) || open != launch || player.LeavingArea) return;
+                    await Send(player, InstanceMapDevice.Portals(0, [new(id, area, CharacterName(player), Variation: LaunchVariation)]),
+                        $"0x008f Heist mission portal 0x{id:x} leads to 0x{area:x4}");
+                }
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { }
+        });
         return true;
+    }
+
+    static async Task CloseLaunch(Player player)
+    {
+        if (!Launches.TryGetValue(player, out var launch)) return;
+        Launches.Remove(player);
+        if (player.Closed || player.LeavingArea) return;
+        await Send(player, InstanceMapDevice.Portals(0, [new(launch.Id, 0)]), $"0x008f Heist mission portal 0x{launch.Id:x} closed");
+        RemoveAfterDelay(player, launch.Id, 0.5, $"0x02bd remove Heist mission portal 0x{launch.Id:x}");
     }
 
     public static void Register(IModuleContext module)
@@ -96,6 +138,20 @@ static class HeistTrip
             && request.Area == request.Map!.Area.Hash16 && AreaTerrainPlugins.IdOf(HeistTables.HeistPluginId) is { } plugin
             ? [(plugin, plan.State())] : null);
         GameEvents.PortalBlocked.Add(id, player => Plan(MapRunOf(player)) is not null);
+        GameEvents.PlayerLeaving.Add(id, (player, _) => { Launches.Remove(player); return Task.CompletedTask; });
+        GameEvents.ObjectUse.Add(id, async (player, use, at) =>
+        {
+            if (!Launches.TryGetValue(player, out var launch) || launch.Id != use.TargetId) return false;
+            if (player.PlayerLife == 0 || player.LeavingArea || player.PendingTransfer is not null) return true;
+            if (!await WorldOf(player).WalkUpTo(launch.X, launch.Y, 10, at)) return true;
+            if (!Launches.TryGetValue(player, out var still) || still != launch || player.PendingTransfer is not null) return true;
+            Launches.Remove(player);
+            await ChangeArea(player, new PendingTransfer(launch.Area, 0, New: true, AtSpawn: true)
+            {
+                Map = launch.Run, Seed = launch.Seed, TransitionType = InstanceTransfer.TransitionMapPortal,
+            }, "Heist contract");
+            return true;
+        });
         GameEvents.PlayerEntered.Add(id, async player =>
         {
             var run = MapRunOf(player);

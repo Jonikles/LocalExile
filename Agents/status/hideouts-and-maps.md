@@ -214,7 +214,7 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Smuggler's Caches in maps: area modifiers can add caches, scale Rogue Markers and Blueprint chances as caches open,
   and drop fully revealed Blueprints. Open caches stay open on re-entry.
 - Rogue Harbour has NPCs, stashes and Heist screens (0x34, 0x35, 0x36). Contract planning checks rogue job levels
-  and predicts the destination, introduction, entrance and goal. The wing layout and portals remain unavailable.
+  and predicts the destination, introduction, entrance and goal. A signed contract opens the mission portal.
 - Tier 17 Marked for Death follows rare/unique kills; monster impales detonate on the fifth stack (checked offline).
 - Rogue Harbour: PlanningNPCs, 0x27c/0x164, 0x279/0x27d–0x27f planning ([21](../docs/protocol/21-hideouts.md)).
 - Map Delirium Mirror: native fog, reward bars, extra Atlas completion reward types, all five scarabs, Mania
