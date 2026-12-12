@@ -65,6 +65,13 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
         ClientTables.TableOrEmpty("HeistQuestContracts").Where(q => q.IntOrNull("HeistContractsKey") == contractRow)
             .Select(q => (ClientRow?)q).FirstOrDefault();
 
+    /// <summary>The league quest flag (HeistQuestContracts <c>__col4</c>) that marks a quest contract done when its heist is
+    /// completed, or null. It hides the contract from its rogue's dialogue and unlocks the next one (whose <c>__col5</c> it
+    /// is). A row with a HaveObjective flag is done when its target is handed in, and that rogue's NPCTalk row sets it.</summary>
+    public static int? CompletionFlag(int contractRow) =>
+        QuestRow(contractRow) is { } quest && quest.IsNull("HaveObjective") && quest.IntOrNull("__col4") is int flag and > 0
+            ? flag : null;
+
     // A quest contract (HeistQuestContracts) carries its row's target and job, and at most the one rogue it names.
     static (byte[] Data, ClientRow Area, int Contract)? ReadQuest(byte[] data, int baseRow)
     {

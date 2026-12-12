@@ -409,5 +409,7 @@ sealed class HeistWingEncounter(HeistMissionController missions)
             if (crew == 7) data.GiannaReveals = Grant(data.GiannaReveals);
         });
         await HeistProgress.SendState(p, progress, "contract complete");
+        if (HeistContractPlan.CompletionFlag(plan.ContractRow) is int done && !p.Character.LeagueQuestFlags.Contains(done))
+            await SetLeagueQuestFlags(p, [done]);
     }
 }
