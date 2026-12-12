@@ -27,7 +27,8 @@ public static class HeistPlanning
     {
         var baseType = ItemsFor(player).ByHash(item.TypeHash);
         if (row == HeistTables.ContractMissionRow)
-            return baseType is { Class: "HeistContract" } && HeistContractPlan.CanSign(item, baseType.Row)
+            // Rogues' quest contracts are QuestItem class (only the repeatable ones are HeistContract): any contract base.
+            return baseType is not null && baseType.Components.Contains("HeistContract") && HeistContractPlan.CanSign(item, baseType.Row)
                 ? null : "Place an unsigned regular Heist Contract here.";
         if (row == HeistTables.BlueprintMissionRow)
             return baseType?.Class == "HeistBlueprint" ? null : "Only a Heist Blueprint can be placed here.";
@@ -293,7 +294,8 @@ public static class HeistPlanning
 
         var items = ItemsOf(player);
         var contractEntry = items.Items(HeistTables.ContractMissionRow).FirstOrDefault();
-        if (contractEntry is null || ItemsFor(player).ByHash(contractEntry.Item.TypeHash) is not { Class: "HeistContract" } contractType)
+        if (contractEntry is null || ItemsFor(player).ByHash(contractEntry.Item.TypeHash) is not { } contractType
+            || !contractType.Components.Contains("HeistContract"))
         {
             await PlayerOf(player).Tell("Place a Heist Contract into Adiyah's contract slot first.");
             return true;

@@ -141,7 +141,7 @@ public static class HeistProgress
         var items = ItemsOf(player);
         var catalog = ItemsFor(player);
         bool IsContract(InventoryItem entry) =>
-            catalog.ByHash(entry.Item.TypeHash) is { Class: "HeistContract" } type
+            catalog.ByHash(entry.Item.TypeHash) is { } type && type.Components.Contains("HeistContract")
             && HeistContractPlan.CanSign(entry.Item, type.Row);
         return items.Items(HeistTables.ContractMissionRow).Any(IsContract)
             || items.Items(PlayerInventories.MainInventory).Any(IsContract);
