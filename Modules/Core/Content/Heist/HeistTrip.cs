@@ -111,12 +111,13 @@ static class HeistTrip
             $"0x02bb Heist mission portal 0x{id:x} at ({x}, {y})", wake: true, awaitBirth: false)) return false;
         var launch = new Launch(id, x, y, area, seed, run);
         Launches.AddOrUpdate(player, launch);
-        // Listed after its create, as a Portal Scroll's, so the client plays the opening (ListPortal).
+        // Listed a couple of lockstep frames after its create and once more, with a Portal Scroll's delays (the player
+        // stands in the harbour, no area load to wait for), so the client plays the opening at once (ListPortal).
         _ = AreaFrames.Start(async () =>
         {
             try
             {
-                foreach (int ms in new[] { MapPortalEntryMs, MapPortalRelistMs })
+                foreach (int ms in new[] { PortalScrollListMs, PortalScrollRelistMs })
                 {
                     await AreaDelay(player, ms / 1000.0);
                     if (!Launches.TryGetValue(player, out var open) || open != launch || player.LeavingArea) return;
