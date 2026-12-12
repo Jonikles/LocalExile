@@ -74,8 +74,9 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
         foreach (var row in ClientTables.Table("HeistContracts").By("BaseItemTypesKey")[baseRow])
             if (QuestRow(row.Index) is { } quest && areas.Row(row.Int("HeistAreasKey")) is { } area
                 && quest.IntOrNull("HeistObjectivesKey") == data[5] && quest.IntOrNull("HeistJobsKey") == data[8]
-                && quest.IntOrNull("HeistRoomsKey1") is int room && room >= 0
-                && ClientTables.Table("HeistRooms")[room].Int("HeistAreasKey") == area.Index
+                // Trial Run (the tutorial row) names no quest room and draws its goal like a regular contract.
+                && (quest.IntOrNull("HeistRoomsKey1") is not int room || room < 0
+                    || ClientTables.Table("HeistRooms")[room].Int("HeistAreasKey") == area.Index)
                 && (data[7] == 0 || quest.Ints("HeistNPCsKey").Contains(data[10])))
                 return (data, area, row.Index);
         return null;
@@ -101,6 +102,10 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
     }
 
     public static bool CanSign(Item item, int baseRow) => ReadUnsigned(item, baseRow) is not null;
+
+    /// <summary>The HeistNPCs row a quest contract must be signed with, or null when any qualified rogue may go.</summary>
+    public static int? RequiredRogue(Item item, int baseRow) =>
+        ReadUnsigned(item, baseRow) is { Data: var data } && data[7] == 1 ? data[10] : null;
 
     public static HeistContractPlan? Build(Item item, int baseRow, byte[] crew)
     {

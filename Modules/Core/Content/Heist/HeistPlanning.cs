@@ -298,6 +298,12 @@ public static class HeistPlanning
             await PlayerOf(player).Tell("Place a Heist Contract into Adiyah's contract slot first.");
             return true;
         }
+        if (HeistContractPlan.RequiredRogue(contractEntry.Item, contractType.Row) is int required
+            && (rogues is not [var chosen] || chosen != required))
+        {
+            await PlayerOf(player).Tell($"This contract can only be signed with {ClientTables.Table("HeistNPCs")[required].Text("Name")}.");
+            return true;
+        }
         var plan = HeistContractPlan.Build(contractEntry.Item, contractType.Row, rogues);
         if (plan is null)
         {
