@@ -19,7 +19,8 @@ static class HeistTrip
     // (92, 92) unturned (TownNpcs); MicrotransactionPortalVariations[144].Index = 145 draws the same Adiyah portal.
     const int LaunchX = 92 + 152, LaunchY = 92 + 289;
     const ushort LaunchVariation = 145;
-    const float LaunchRotation = 45 * MathF.PI / 180;
+    // Positioned rotation turns counter-clockwise on screen (live: +45° turned the portal left), so a right turn is negative.
+    const float LaunchRotation = -45 * MathF.PI / 180;
     sealed record Launch(uint Id, int X, int Y, ushort Area, uint Seed, MapDevice.Run Run);
     static readonly ConditionalWeakTable<Player, Launch> Launches = new();
 
