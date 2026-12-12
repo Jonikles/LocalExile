@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using GameServer.Core.Accounts;
 using GameServer.Core.Protocol.Instance;
 using GameServer.Data.Terrain.Generation;
 using GameServer.Modding;
@@ -74,8 +75,6 @@ static class HeistTrip
             || AreaTerrainPlugins.IdOf(HeistTables.HeistPluginId) is not { } plugin
             || AreaTransitionCatalog.HashOf(plan.Area) is not { } area
             || AreaTransitionCatalog.HashOf(WaypointCatalog.HeistHub) is null) return false;
-        uint seed = ServerLevels.PlayableSeed(plan.Area, plan.Seed, plan.AreaLevel, null, 60, [(plugin, state)]);
-        if (!Ready(ServerLevels.For(plan.Area, seed, plan.AreaLevel), plan)) return false;
         var destination = new MapDevice.MapArea(area, plan.Area, AreaTransitionCatalog.NameOf(area) ?? plan.Area, 0)
             { Level = plan.AreaLevel };
         var mods = new MapMods(stats) { MapRarity = entry.Item.Rarity, Corrupted = entry.Item.Corrupted };
@@ -88,6 +87,14 @@ static class HeistTrip
                 [Payload] = Convert.ToHexString(entry.Item.Payload()),
             },
         };
+        // Checked with the area stats, category and HardMode flag the instance is prepared with on arrival
+        // (PrepareInstanceArea): a seed reserved with other stats is played at a replacement seed.
+        var league = ServerLeagues.Resolve(player.Character.LeagueForm, player.Character.League, LeagueCatalog.Startup);
+        var request = new AreaStatsRequest(CharacterName(player), player.Character.League, area, run)
+            { Seed = plan.Seed, HardMode = league.HardMode };
+        uint seed = ServerLevels.PlayableSeed(plan.Area, plan.Seed, plan.AreaLevel, InstanceEvents.ComposeAreaStats(league, request),
+            InstanceEvents.ComposeLeagueCategory(league, request), [(plugin, state)], league.HardMode);
+        if (!Ready(ServerLevels.For(plan.Area, seed, plan.AreaLevel), plan)) return false;
         Plans.Add(run, plan);
         module.Log($"{run.Owner}: signing contract {plan.ContractRow}, {plan.Area} level {plan.AreaLevel}, seed {plan.Seed}, "
             + $"rogue {plan.Wing.Crew[0]}, objective {plan.Objective}, {cost} Markers due on arrival");
