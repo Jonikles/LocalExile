@@ -63,7 +63,8 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
 
     /// <summary>The HeistQuestContracts row of a quest contract's HeistContracts row (a rogue's quest contract), or null.</summary>
     static ClientRow? QuestRow(int contractRow) =>
-        ClientTables.TableOrEmpty("HeistQuestContracts").FirstOrDefault(q => q.IntOrNull("HeistContractsKey") == contractRow);
+        ClientTables.TableOrEmpty("HeistQuestContracts").Where(q => q.IntOrNull("HeistContractsKey") == contractRow)
+            .Select(q => (ClientRow?)q).FirstOrDefault();
 
     // A quest contract (HeistQuestContracts) carries its row's target and job, and at most the one rogue it names.
     static (byte[] Data, ClientRow Area, int Contract)? ReadQuest(byte[] data, int baseRow)
