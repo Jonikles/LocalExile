@@ -9,8 +9,8 @@ namespace GameServer.Modules.Heist;
 
 sealed class HeistWingEncounter(HeistMissionController missions)
 {
-    // The target remains contraband until extraction. Its Marker payout and progression share one claim.
-    const string Taken = "Heist.target", Lost = "Heist.failed", Paid = "Heist.paid";
+    // The target is carried out in the inventory; escaping completes the contract (job XP, reveals) once.
+    const string Taken = "Heist.target", Lost = "Heist.failed", Completed = "Heist.paid";
     const byte Bag = PlayerInventories.MainInventory;
     sealed record Display(string Type, string? Model, IReadOnlyList<string> Components, StateMachineData Machine);
     sealed record Case(uint Id, int Room, int X, int Y, Display Display, Item? Target)
@@ -205,6 +205,7 @@ sealed class HeistWingEncounter(HeistMissionController missions)
                 await missions.RaiseAlert(p, 1);
                 await Alarm(p, state, 2);
                 await PlayerOf(p).Send(InstanceChat.ChatLine($"You have taken {Objective(p, plan)!.Name}. Escape to the Rogue Harbour."), "Heist target taken");
+                await GiveTarget(p, plan, box);
                 await HeistWingGuards.Populate(p, plan, true);
             }
             else
@@ -289,28 +290,52 @@ sealed class HeistWingEncounter(HeistMissionController missions)
     // The contract UI compares the wing level with this threshold (3.29.3d, 0x1404bea40).
     static int RevealLevel(int playerLevel) => Math.Clamp((int)(playerLevel * 1.142f - 12.9f), 0, 68);
 
-    static Item Markers(Player p, HeistContractPlan plan)
+    // The target goes into the inventory, or to the player's feet when it does not fit. A regular target carries its
+    // worth in Rogue's Markers, which Faustus pays for it (HeistModule.SellTargets); a quest target has none and sets its
+    // quest item's grant flag, as a picked-up one does.
+    static async Task GiveTarget(Player p, HeistContractPlan plan, Case box)
+    {
+        var target = box.Target!;
+        if (MarkerValue(p, plan) is int value and > 0)
+            target = target with { ContentData = new Dictionary<string, string>(target.ContentData ?? new Dictionary<string, string>(), StringComparer.Ordinal)
+                { [HeistTables.TargetValueKey] = value.ToString(System.Globalization.CultureInfo.InvariantCulture) } };
+        var items = ItemsOf(p);
+        var quest = QuestFlagsOf(p, target);
+        var change = quest is not null
+            ? QuestRewardCatalog.Claim(CharacterName(p), null, quest, items, target, ShapeOf)
+            : items.Fits(Bag, target, ShapeOf) ? items.AddStacked(Bag, target, ShapeOf) : null;
+        if (change is not null)
+        {
+            await PlayerOf(p).Send(InstanceItems.InventoryChange(PlayerInventories.InventoryId(Bag), items.NextRevision(Bag),
+                change.RemovedIds, change.AddedItems), "Heist target into the inventory");
+            if (quest is not null) await SyncQuestItems(p, removeItems: false);
+            return;
+        }
+        var (x, y) = p.Walk.Position(AreaTime(p));
+        var ground = new WorldItemObject(x, y, target);
+        uint id = p.Instance.Ground.Add(ground, p, shared: false);
+        await SendGroundItem(p, id, ground, "Heist target dropped: the inventory is full", justDropped: true);
+    }
+
+    static int MarkerValue(Player p, HeistContractPlan plan)
     {
         float scale = (float)ClientTables.Table("HeistConstants")[5].Real("Value");
         float value = (float)ClientTables.Table("HeistObjectives")[plan.Objective].Real("ValueMulti");
         float baseValue = (float)ClientTables.Table("HeistBalancePerLevel")[plan.AreaLevel - 1].Real("__col18");
         int quantity = (int)((1 + (plan.Wing.Jobs[0].Level - 1) * scale) * value * baseValue
             * (100 + Bonus(p, plan, Stat.MapHeistContractPrimaryTargetValuePlusPctFinal)) / 100f);
-        return ItemCatalog.Create(ItemsFor(p).Find(HeistTables.HeistCoinPath)!) with { StackSize = (ushort)Math.Clamp(quantity, 1, ushort.MaxValue) };
+        return value > 0 ? Math.Clamp(quantity, 1, ushort.MaxValue) : 0;
     }
 
     static bool Earned(Player p) => HeistTrip.IsOwner(p) && p.Instance.HasState(Taken)
-        && !p.Instance.HasState(Lost) && !p.Instance.HasState(Paid);
-
-    public static bool CanReturn(Player p) => !Earned(p) || HeistTrip.Current(p) is { } plan
-        && ItemsOf(p).Fits(Bag, Markers(p, plan), ShapeOf);
+        && !p.Instance.HasState(Lost) && !p.Instance.HasState(Completed);
 
     public static async Task Leave(Player p)
     {
         if (HeistTrip.Current(p) is not { } plan || p.PlayerLife == 0) return;
         if (!Earned(p))
         {
-            if (HeistTrip.IsOwner(p) && !p.Instance.HasState(Paid)) await HeistWingGuards.Alert(p, abandoned: true);
+            if (HeistTrip.IsOwner(p) && !p.Instance.HasState(Completed)) await HeistWingGuards.Alert(p, abandoned: true);
             return;
         }
         var job = plan.Wing.Jobs[0];
@@ -324,10 +349,7 @@ sealed class HeistWingEncounter(HeistMissionController missions)
         xp *= Math.Max(0, 100 + Bonus(p, plan, Stat.HeistContractNpcExperienceGainPlusPct)
             + Bonus(p, plan, Stat.HeistContractNpcLockpickingExperienceGainPlusPct + job.Row)) / 100.0;
         int reveals = 1 + Bonus(p, plan, Stat.MapHeistContractAdditionalRevealsGranted);
-        var markers = Markers(p, plan);
-        var items = ItemsOf(p);
-        if (!items.Fits(Bag, markers, ShapeOf) || !p.Instance.SetState(Paid)) return;
-        var change = items.AddStacked(Bag, markers, ShapeOf);
+        if (!p.Instance.SetState(Completed)) return;
         var progress = HeistProgress.Update(p, data =>
         {
             data.CompletedContracts++;
@@ -339,8 +361,6 @@ sealed class HeistWingEncounter(HeistMissionController missions)
             if (crew == 1) data.NilesReveals = Grant(data.NilesReveals);
             if (crew == 7) data.GiannaReveals = Grant(data.GiannaReveals);
         });
-        await PlayerOf(p).Send(InstanceItems.InventoryChange(PlayerInventories.InventoryId(Bag), items.NextRevision(Bag),
-            change.RemovedIds, change.AddedItems), $"Heist extracted {markers.StackSize} markers");
         await HeistProgress.SendState(p, progress, "contract complete");
     }
 }

@@ -9,6 +9,9 @@ namespace GameServer.Modules.Heist;
 public static class HeistTables
 {
     public const string HeistCoinPath = "Metadata/Items/Heist/HeistCoin";
+    // A target's worth in Rogue's Markers, set when it is taken and paid by Faustus, the Fence (HeistSellToFenceDescription).
+    public const string TargetValueKey = "Heist.value";
+    public const string FenceNpc = "Metadata/NPC/League/Heist/Fence";
     public const string HeistHubId = "HeistHub";
     public const string HeistHubEndlessId = "HeistHubEndless";
     public const string HeistPluginId = "HeistPlugin";

@@ -191,11 +191,6 @@ static class HeistTrip
                 || AreaTransitionCatalog.HashOf(WaypointCatalog.HeistHub) is not { } hub) return true;
             var (x, y) = PortalAt(player);
             if (!await WorldOf(player).WalkUpTo(x, y, 10, at)) return true;
-            if (!HeistWingEncounter.CanReturn(player))
-            {
-                await PlayerOf(player).Tell("Make room in your inventory for the reward before leaving.");
-                return true;
-            }
             await HeistWingEncounter.Leave(player);
             await Return(player, hub);
             return true;
