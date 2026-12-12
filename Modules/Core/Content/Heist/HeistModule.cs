@@ -152,6 +152,7 @@ public sealed partial class HeistModule : IModule
             return true;
         });
         GameEvents.ItemUse.Add(id, (player, row, item, type) => UseHeistCoin(module, player, row, item, type));
+        GameEvents.PlayerLeaving.Add(id, (player, _) => CloseMarkerPortal(player));
 
         GameEvents.HideoutReady.Add(id, async player =>
         {
@@ -286,6 +287,17 @@ public sealed partial class HeistModule : IModule
             }, why);
     }
 
+    // The portal a Rogue's Marker opened, while the player stays in that area (one per player, as a Portal Scroll's).
+    static readonly ConditionalWeakTable<Player, StrongBox<uint>> MarkerPortals = new();
+    const ushort MarkerPortalVariation = 145;
+
+    static async Task CloseMarkerPortal(Player player)
+    {
+        if (!MarkerPortals.TryGetValue(player, out var box)) return;
+        MarkerPortals.Remove(player);
+        await global::Game.RemoveCustomPortal(player, box.Value);
+    }
+
     static async Task<bool> UseHeistCoin(IModuleContext module, Player player, byte row, InventoryItem item, ItemCatalog.BaseType type)
     {
         if (!type.Id.Equals(HeistCoinId, StringComparison.Ordinal)) return false;
@@ -327,13 +339,21 @@ public sealed partial class HeistModule : IModule
         if (missing.Count > 0)
             await SetLeagueQuestFlags(player, missing);
 
+        await PlayerOf(player).Send(InstanceItems.ItemUsed(item.Item.TypeHash, invId, item.Id), "0x0263 Rogue's Marker used");
+
+        // CurrencyItems: "Creates a portal to the Rogue Harbour from a Town or Hideout". It opens beside the player, as a
+        // Portal Scroll's, and replaces the one an earlier marker opened here. It looks like the client's own marker portal
+        // (Heist/Objects/CoinPortal.ot: AdiyahPortal/rig.ao), MicrotransactionPortalVariations[144].Index = 145.
         if (AreaTransitionCatalog.HashOf(WaypointCatalog.HeistHub) is { } harbour && player.Layout.Hash != harbour)
         {
-            module.Log($"{PlayerOf(player).Character} used Rogue's Marker -> Rogue Harbour");
-            await ChangeArea(player, new PendingTransfer(harbour, 0, false, AtSpawn: true)
+            await CloseMarkerPortal(player);
+            var (px, py) = player.Walk.Position(AreaTime(player));
+            var (x, y) = player.Layout.Walkable is { } walkable && walkable(px + 3, py) ? (px + 3, py) : (px, py);
+            if (await global::Game.SpawnCustomPortal(player, x, y, harbour, new PortalOptions(NewInstance: false, Variation: MarkerPortalVariation)) is { } portal)
             {
-                TransitionType = InstanceTransfer.TransitionTownPortal,
-            }, "Rogue's Marker to Rogue Harbour");
+                MarkerPortals.AddOrUpdate(player, new StrongBox<uint>(portal));
+                module.Log($"{PlayerOf(player).Character} used Rogue's Marker: portal 0x{portal:x} to the Rogue Harbour");
+            }
         }
         return true;
     }
