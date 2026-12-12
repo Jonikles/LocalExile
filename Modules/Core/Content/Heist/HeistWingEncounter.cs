@@ -9,9 +9,8 @@ namespace GameServer.Modules.Heist;
 
 sealed class HeistWingEncounter(HeistMissionController missions)
 {
-    // The target is carried out in the inventory; escaping completes the contract (job XP, reveals) once.
-    const string Taken = "Heist.target", Lost = "Heist.failed", Completed = "Heist.paid";
-    const byte Bag = PlayerInventories.MainInventory;
+    // The target falls from its display and is carried out; escaping completes the contract (job XP, reveals) once.
+    const string Taken = "Heist.target", Cracked = "Heist.target.cracked", Lost = "Heist.failed", Completed = "Heist.paid";
     sealed record Display(string Type, string? Model, IReadOnlyList<string> Components, StateMachineData Machine);
     // Slot: the index of a loose chest among its room's HeistChestMarkerSecondary points; -1 for the reward room's case.
     sealed record Case(uint Id, int Room, int X, int Y, Display Display, Item? Target, int Slot = -1)
@@ -153,7 +152,8 @@ sealed class HeistWingEncounter(HeistMissionController missions)
                         StateMachine = ChestStates(box.Display, instance.HasState(Taken) || mission.LockdownFinished ? 2
                             : mission.LockdownActive ? 1 : 0),
                         InteractionFlags = 1,
-                        RewardDisplay = box.Target is null ? null : new RewardDisplayData(box.Target),
+                        RewardDisplay = box.Target is null ? null
+                            : new RewardDisplayData(box.Target, OpenAttempts: instance.HasState(Cracked) ? 1 : 0),
                     };
                     uint id = instance.World.TakeObjectId();
                     state.Cases[id] = box with { Id = id };
@@ -179,10 +179,14 @@ sealed class HeistWingEncounter(HeistMissionController missions)
         if (machine >= 0)
             await SendWorldRecord(player, box.Id, InstanceEntities.StateMachineUpdate(box.Id, (byte)machine,
                 ChestStates(box.Display, alarm, opened)), $"Heist case {box.Room} alert {alarm} opened {opened}");
-        int display = parts.IndexOf("HeistRewardDisplay");
-        if (opened && display >= 0)
-            await SendWorldRecord(player, box.Id, InstanceEntities.RewardDisplayUpdate(box.Id, (byte)display,
-                RewardDisplayData.Empty), "Heist emptied target display");
+        if (opened) await UpdateDisplay(player, box, RewardDisplayData.Empty, "Heist emptied target display");
+    }
+
+    static async Task UpdateDisplay(Player player, Case box, RewardDisplayData data, string log)
+    {
+        int display = box.Display.Components.ToList().IndexOf("HeistRewardDisplay");
+        if (display >= 0)
+            await SendWorldRecord(player, box.Id, InstanceEntities.RewardDisplayUpdate(box.Id, (byte)display, data), log);
     }
 
     // Cases are immutable once Shown is published. The timeout runs on the area tick
@@ -214,8 +218,7 @@ sealed class HeistWingEncounter(HeistMissionController missions)
             bool Ready() => !p.Closed && !p.LeavingArea && p.PlayerLife > 0 && p.Instance == instance
                 && PlayerActionCurrent(p, action) && PlayerWalk.InWalkUpRange(p.Walk.Position(AreaTime(p)), (box.X, box.Y), 3);
             if (!Ready() || instance.HasState(Taken) || missions.For(p).LockdownFinished || instance.HasState(box.Key)) return true;
-            // The player takes the target from its display and opens a loose chest at once; a reward room's case is the
-            // rogue's job.
+            // The player opens the target display and a loose chest; a reward room's case is the rogue's job.
             if (box.Target is null && !box.Loose)
             {
                 var job = plan.Wing.Jobs[0];
@@ -225,19 +228,27 @@ sealed class HeistWingEncounter(HeistMissionController missions)
                 await PlayerOf(p).Send(InstanceChat.ChatLine($"{ClientTables.Table("HeistNPCs")[crew].Text("Name")} is opening the display."), "Heist job");
                 await AreaDelay(p, Math.Clamp(1 + Bonus(p, plan, Stat.HeistContractObjectiveCompletionTimePlusPct) / 100.0, 0.1, 10));
             }
-            if (!Ready() || missions.For(p).LockdownFinished || !instance.SetState(box.Key)) return true;
+            if (!Ready() || missions.For(p).LockdownFinished) return true;
+            // The target display takes two attempts (HeistRewardDisplay required_open_attempts = 2): the first cracks
+            // its glass, the second smashes it open and the target falls out. Lockdown follows at once.
+            if (box.Target is not null && instance.SetState(Cracked))
+            {
+                await UpdateDisplay(p, box, new RewardDisplayData(box.Target, OpenAttempts: 1), "Heist cracked target display");
+                return true;
+            }
+            if (!instance.SetState(box.Key)) return true;
             await UpdateCase(p, box, missions.For(p).LockdownActive ? 1 : 0, true);
-            await SendWorldDestroy(p, box.Id, $"Heist opened {box.Display.Type}");
             if (box.Target is not null)
             {
-                await missions.RaiseAlert(p, 1);
+                await ChestAnimations.Open(p, box.Id, openerId: p.Id);
+                await missions.Lockdown(p);
                 await Alarm(p, state, 2);
-                await PlayerOf(p).Send(InstanceChat.ChatLine($"You have taken {Objective(p, plan)!.Name}. Escape to the Rogue Harbour."), "Heist target taken");
-                await GiveTarget(p, plan, box);
+                await DropTarget(p, plan, box);
                 await HeistWingGuards.Populate(p, plan, true);
             }
             else
             {
+                await SendWorldDestroy(p, box.Id, $"Heist opened {box.Display.Type}");
                 // A loose chest raises the alert far less than a reward room's (both estimates).
                 float alert = (box.Loose ? 0.05f : 0.35f) * Math.Max(0, 100 + Bonus(p, plan, Stat.HeistContractAlertLevelPlusPct)
                     + Bonus(p, plan, Stat.HeistContractAlertLevelFromChestsPlusPct)) / 100;
@@ -337,31 +348,23 @@ sealed class HeistWingEncounter(HeistMissionController missions)
     // The contract UI compares the wing level with this threshold (3.29.3d, 0x1404bea40).
     static int RevealLevel(int playerLevel) => Math.Clamp((int)(playerLevel * 1.142f - 12.9f), 0, 68);
 
-    // The target goes into the inventory, or to the player's feet when it does not fit. A regular target carries its
-    // worth in Rogue's Markers, which Faustus pays for it (HeistModule.SellTargets); a quest target has none and sets its
-    // quest item's grant flag, as a picked-up one does.
-    static async Task GiveTarget(Player p, HeistContractPlan plan, Case box)
+    // The target falls on the ground beside its display, on the opener's side, and is picked up like any item. A regular
+    // target carries its worth in Rogue's Markers, which Faustus pays for it (HeistModule.SellTargets); a quest target has
+    // none, is the opener's alone and sets its quest item's grant flag when picked up.
+    static async Task DropTarget(Player p, HeistContractPlan plan, Case box)
     {
         var target = box.Target!;
         if (MarkerValue(p, plan) is int value and > 0)
             target = target with { ContentData = new Dictionary<string, string>(target.ContentData ?? new Dictionary<string, string>(), StringComparer.Ordinal)
                 { [HeistTables.TargetValueKey] = value.ToString(System.Globalization.CultureInfo.InvariantCulture) } };
-        var items = ItemsOf(p);
-        var quest = QuestFlagsOf(p, target);
-        var change = quest is not null
-            ? QuestRewardCatalog.Claim(CharacterName(p), null, quest, items, target, ShapeOf)
-            : items.Fits(Bag, target, ShapeOf) ? items.AddStacked(Bag, target, ShapeOf) : null;
-        if (change is not null)
-        {
-            await PlayerOf(p).Send(InstanceItems.InventoryChange(PlayerInventories.InventoryId(Bag), items.NextRevision(Bag),
-                change.RemovedIds, change.AddedItems), "Heist target into the inventory");
-            if (quest is not null) await SyncQuestItems(p, removeItems: false);
-            return;
-        }
-        var (x, y) = p.Walk.Position(AreaTime(p));
+        var (px, py) = p.Walk.Position(AreaTime(p));
+        double dx = px - box.X, dy = py - box.Y, length = Math.Max(1, Math.Sqrt(dx * dx + dy * dy));
+        var (x, y) = p.Layout.Near((box.X + (int)Math.Round(dx / length * 8), box.Y + (int)Math.Round(dy / length * 8)));
         var ground = new WorldItemObject(x, y, target);
-        uint id = p.Instance.Ground.Add(ground, p, shared: false);
-        await SendGroundItem(p, id, ground, "Heist target dropped: the inventory is full", justDropped: true);
+        uint id = p.Instance.Ground.Add(ground, p, shared: QuestFlagsOf(p, target) is null);
+        await ChestAnimations.DropAfterOpen(p, ChestAnimations.ChestDropDelaySeconds,
+            viewer => SendGroundItem(viewer, id, ground, $"Heist target {ItemsFor(p).ByHash(target.TypeHash)?.Name} falls from its display", justDropped: true),
+            personal: QuestFlagsOf(p, target) is not null);
     }
 
     static int MarkerValue(Player p, HeistContractPlan plan)
