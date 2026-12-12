@@ -50,7 +50,7 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
         int gang = S(Stat.HeistContractGangTakesNoCut) != 0 ? 0 :
             Adjust(Pow(1, AreaLevel * (float)balance.Real("__col6")), S(Stat.HeistContractGangCostPlusPct));
         var job = Wing.Jobs[0];
-        var random = new AnimationVariantSelector.NativeRandom([Seed, (uint)npc.Int("Inventory")]);
+        var random = new AnimationVariantSelector.NativeRandom([Seed, (uint)(npc.IntOrNull("Inventory") ?? 0)]);
         float roll = random.Uniform(balance.Int("__col3"), balance.Int("__col4")) / 100f;
         // The native planner quotes the rogue’s listed skill for the job even on a tier-one contract.
         if (!HeistTables.TryFindRogueJobSlot(Wing.Crew[0], job.Row, out _, out byte skill))
@@ -107,12 +107,16 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
     public static int? RequiredRogue(Item item, int baseRow) =>
         ReadUnsigned(item, baseRow) is { Data: var data } && data[7] == 1 ? data[10] : null;
 
+    /// <summary>A rogue's final quest contract, which ends in a boss area (HeistQuestContracts WorldAreasKey).</summary>
+    public static bool LeadsToBossArea(Item item, int baseRow) =>
+        ReadUnsigned(item, baseRow) is { Contract: var row } && QuestRow(row)?.IntOrNull("WorldAreasKey") is not null;
+
     public static HeistContractPlan? Build(Item item, int baseRow, byte[] crew)
     {
-        if (crew is not [< InstanceHeist.RogueCount] || ReadUnsigned(item, baseRow) is not { } contract) return null;
+        if (crew is not [var rogue] || ReadUnsigned(item, baseRow) is not { } contract) return null;
         var (data, area, contractRow) = contract;
-        // A contract that names its rogue is signed with that rogue only.
-        if (data[7] == 1 && crew[0] != data[10]) return null;
+        // A contract that names its rogue is signed with that rogue only. Only quest contracts name Adiyah or Kurai.
+        if (data[7] == 1 ? rogue != data[10] : !HeistTables.IsHiredRogue(rogue)) return null;
         int questGoal = QuestRow(contractRow)?.IntOrNull("HeistRoomsKey1") ?? -1;
         byte level = data[4];
         // 0x1424c2610 walks the area's *ordered* list. Some ids end in an underscore.

@@ -191,7 +191,7 @@ sealed class HeistWingEncounter(HeistMissionController missions)
             byte crew = plan.Wing.Crew[0];
             if (HeistProgress.EffectiveJobLevel(p, HeistProgress.Load(p), crew, job.Row) < job.Level) return true;
             // Guard the job with the same action as the walk. Moving or dying interrupts it.
-            await PlayerOf(p).Send(InstanceChat.ChatLine($"{HeistTables.Rogues[crew].Name} is opening the display."), "Heist job");
+            await PlayerOf(p).Send(InstanceChat.ChatLine($"{ClientTables.Table("HeistNPCs")[crew].Text("Name")} is opening the display."), "Heist job");
             await AreaDelay(p, Math.Clamp(1 + Bonus(p, plan, Stat.HeistContractObjectiveCompletionTimePlusPct) / 100.0, 0.1, 10));
             if (!Ready() || missions.For(p).LockdownFinished || !instance.SetState(box.Key)) return true;
             await UpdateCase(p, box, missions.For(p).LockdownActive ? 1 : 0, true);
@@ -271,6 +271,7 @@ sealed class HeistWingEncounter(HeistMissionController missions)
     static int Bonus(Player p, HeistContractPlan plan, uint stat)
     {
         int total = MapRunOf(p)?.Mods.Get(stat) ?? 0;
+        if (!HeistTables.IsHiredRogue(plan.Wing.Crew[0])) return total;
         var equipment = (byte)(HeistTables.FirstNpcEquipmentRow + plan.Wing.Crew[0]);
         var mods = ItemsFor(p).Mods;
         foreach (var item in ItemsOf(p).Items(equipment))
@@ -311,6 +312,7 @@ sealed class HeistWingEncounter(HeistMissionController missions)
         var job = plan.Wing.Jobs[0];
         var crew = plan.Wing.Crew[0];
         if (!HeistTables.TryFindRogueJobSlot(crew, job.Row, out int slot, out _)) return;
+        bool earnsXp = HeistTables.IsHiredRogue(crew);
         var constants = ClientTables.Table("HeistConstants");
         double xp = constants[0].Real("Value") * Math.Pow(constants[1].Real("Value"), plan.AreaLevel - 1)
             + Math.Max(0, plan.AreaLevel - 67) * constants[2].Real("Value");
@@ -326,7 +328,7 @@ sealed class HeistWingEncounter(HeistMissionController missions)
         {
             data.CompletedContracts++;
             int index = crew * InstanceHeist.JobSlotsPerRogue + slot;
-            data.JobXp[index] = (uint)Math.Min(uint.MaxValue, data.JobXp[index] + Math.Floor(xp));
+            if (earnsXp) data.JobXp[index] = (uint)Math.Min(uint.MaxValue, data.JobXp[index] + Math.Floor(xp));
             if (plan.AreaLevel < RevealLevel(Progression.LevelFor(p.Character.Experience, CharacterStats.LevelStarts))) return;
             byte Grant(byte old) => (byte)Math.Clamp(old + reveals, 0, byte.MaxValue);
             data.WhakanoReveals = Grant(data.WhakanoReveals);

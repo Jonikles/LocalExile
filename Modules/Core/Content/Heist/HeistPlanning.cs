@@ -278,7 +278,7 @@ public static class HeistPlanning
             if (job.Level == 0 || !HeistTables.XpThresholds.ContainsKey((job.Row, job.Level))) return false;
             byte rogue = wing.Crew[i];
             if (allowEmpty && rogue == InstanceHeist.EmptyRogueSlot) continue;
-            if (rogue >= InstanceHeist.RogueCount || !seen.Add(rogue)
+            if (!HeistTables.IsHiredRogue(rogue) || !seen.Add(rogue)
                 || HeistProgress.EffectiveJobLevel(player, progress, rogue, job.Row) < job.Level) return false;
         }
         return true;
@@ -304,13 +304,22 @@ public static class HeistPlanning
             await PlayerOf(player).Tell($"This contract can only be signed with {ClientTables.Table("HeistNPCs")[required].Text("Name")}.");
             return true;
         }
+        if (HeistContractPlan.LeadsToBossArea(contractEntry.Item, contractType.Row))
+        {
+            await PlayerOf(player).Tell("This contract ends in a boss area that is not available yet. Your contract was kept.");
+            return true;
+        }
         var plan = HeistContractPlan.Build(contractEntry.Item, contractType.Row, rogues);
         if (plan is null)
         {
             await PlayerOf(player).Tell("Select one rogue for every job on an unsigned contract.");
             return true;
         }
-        if (!CrewQualified(player, HeistProgress.Load(player), [plan.Wing]))
+        // A quest-only rogue (Adiyah, Kurai) never joins a blueprint crew, only the contract that names them.
+        bool qualified = HeistTables.IsHiredRogue(plan.Wing.Crew[0])
+            ? CrewQualified(player, HeistProgress.Load(player), [plan.Wing])
+            : HeistProgress.EffectiveJobLevel(player, HeistProgress.Load(player), plan.Wing.Crew[0], plan.Wing.Jobs[0].Row) >= plan.Wing.Jobs[0].Level;
+        if (!qualified)
         {
             await PlayerOf(player).Tell("Assign a different rogue with the required job level to each slot.");
             return true;
