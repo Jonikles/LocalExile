@@ -187,12 +187,16 @@ sealed class HeistWingEncounter(HeistMissionController missions)
             bool Ready() => !p.Closed && !p.LeavingArea && p.PlayerLife > 0 && p.Instance == instance
                 && PlayerActionCurrent(p, action) && PlayerWalk.InWalkUpRange(p.Walk.Position(AreaTime(p)), (box.X, box.Y), 3);
             if (!Ready() || instance.HasState(Taken) || missions.For(p).LockdownFinished || instance.HasState(box.Key)) return true;
-            var job = plan.Wing.Jobs[0];
-            byte crew = plan.Wing.Crew[0];
-            if (HeistProgress.EffectiveJobLevel(p, HeistProgress.Load(p), crew, job.Row) < job.Level) return true;
-            // Guard the job with the same action as the walk. Moving or dying interrupts it.
-            await PlayerOf(p).Send(InstanceChat.ChatLine($"{ClientTables.Table("HeistNPCs")[crew].Text("Name")} is opening the display."), "Heist job");
-            await AreaDelay(p, Math.Clamp(1 + Bonus(p, plan, Stat.HeistContractObjectiveCompletionTimePlusPct) / 100.0, 0.1, 10));
+            // The player takes the target from its display at once; a reward room's case is the rogue's job.
+            if (box.Target is null)
+            {
+                var job = plan.Wing.Jobs[0];
+                byte crew = plan.Wing.Crew[0];
+                if (HeistProgress.EffectiveJobLevel(p, HeistProgress.Load(p), crew, job.Row) < job.Level) return true;
+                // Guard the job with the same action as the walk. Moving or dying interrupts it.
+                await PlayerOf(p).Send(InstanceChat.ChatLine($"{ClientTables.Table("HeistNPCs")[crew].Text("Name")} is opening the display."), "Heist job");
+                await AreaDelay(p, Math.Clamp(1 + Bonus(p, plan, Stat.HeistContractObjectiveCompletionTimePlusPct) / 100.0, 0.1, 10));
+            }
             if (!Ready() || missions.For(p).LockdownFinished || !instance.SetState(box.Key)) return true;
             await UpdateCase(p, box, missions.For(p).LockdownActive ? 1 : 0, true);
             await SendWorldDestroy(p, box.Id, $"Heist opened {box.Display.Type}");
