@@ -25,7 +25,8 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
         if (!LevelGenerator.ProvidesLayout(HeistTables.HeistPluginId, state)) return null;
         uint seed = BinaryPrimitives.ReadUInt32LittleEndian(state);
         int biome = ClientTables.Table("HeistContracts")[state[5]].Int("HeistAreasKey");
-        var route = HeistWingRoute.Build(biome, level, seed, state[9], includeBranches: true);
+        var route = HeistWingRoute.Build(biome, level, seed, state[9], includeBranches: true,
+            questGoal: QuestRow(state[5])?.IntOrNull("HeistRoomsKey1") ?? -1);
         return route is null ? null : new(area, level, seed, state[5], state[6],
             new(true, [new(state[9], state[10])], [state[12]], []), route);
     }
@@ -60,11 +61,32 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
         return Adjust(travel + gang + fee, S(Stat.HeistContractTotalCostPlusPctFinal));
     }
 
-    // Only cache contracts are supported. A quest or already signed component can still
+    /// <summary>The HeistQuestContracts row of a quest contract's HeistContracts row (a rogue's quest contract), or null.</summary>
+    static ClientRow? QuestRow(int contractRow) =>
+        ClientTables.TableOrEmpty("HeistQuestContracts").FirstOrDefault(q => q.IntOrNull("HeistContractsKey") == contractRow);
+
+    // A quest contract (HeistQuestContracts) carries its row's target and job, and at most the one rogue it names.
+    static (byte[] Data, ClientRow Area, int Contract)? ReadQuest(byte[] data, int baseRow)
+    {
+        if (data[6] != 1 || data[7] > 1) return null;
+        var areas = ClientTables.Table("HeistAreas");
+        foreach (var row in ClientTables.Table("HeistContracts").By("BaseItemTypesKey")[baseRow])
+            if (QuestRow(row.Index) is { } quest && areas.Row(row.Int("HeistAreasKey")) is { } area
+                && quest.IntOrNull("HeistObjectivesKey") == data[5] && quest.IntOrNull("HeistJobsKey") == data[8]
+                && quest.IntOrNull("HeistRoomsKey1") is int room && room >= 0
+                && ClientTables.Table("HeistRooms")[room].Int("HeistAreasKey") == area.Index
+                && (data[7] == 0 || quest.Ints("HeistNPCsKey").Contains(data[10])))
+                return (data, area, row.Index);
+        return null;
+    }
+
+    // Cache contracts and quest contracts are supported. An already signed component can still
     // survive a save round trip without being advertised to Adiyah for another signature.
     static (byte[] Data, ClientRow Area, int Contract)? ReadUnsigned(Item item, int baseRow)
     {
-        if (item.ContractBytes() is not { } data || data[6] != 1 || data[7] != 0) return null;
+        if (item.ContractBytes() is not { } data) return null;
+        if (ReadQuest(data, baseRow) is { } quest) return quest;
+        if (data[6] != 1 || data[7] != 0) return null;
         var objective = ClientTables.Table("HeistObjectives")[data[5]];
         if (objective.Real("ValueMulti") <= 0 || string.IsNullOrEmpty(objective.TextOrNull("Client"))) return null;
         int job = data[8], tier = data[9];
@@ -83,6 +105,9 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
     {
         if (crew is not [< InstanceHeist.RogueCount] || ReadUnsigned(item, baseRow) is not { } contract) return null;
         var (data, area, contractRow) = contract;
+        // A contract that names its rogue is signed with that rogue only.
+        if (data[7] == 1 && crew[0] != data[10]) return null;
+        int questGoal = QuestRow(contractRow)?.IntOrNull("HeistRoomsKey1") ?? -1;
         byte level = data[4];
         // 0x1424c2610 walks the area's *ordered* list. Some ids end in an underscore.
         string? destination = null;
@@ -95,7 +120,8 @@ sealed record HeistContractPlan(string Area, byte AreaLevel, uint Seed, int Cont
         if (destination is null) return null;
         uint seed = BinaryPrimitives.ReadUInt32LittleEndian(data);
         var wing = new HeistWing(true, [new(data[8], data[9])], crew, []);
-        if (HeistWingRoute.Build(area.Index, level, seed, data[8], includeBranches: true) is not { } route) return null;
+        if (HeistWingRoute.Build(area.Index, level, seed, data[8], includeBranches: true, questGoal: questGoal) is not { } route)
+            return null;
         return new(destination, level, seed, contractRow, data[5], wing, route);
     }
 }

@@ -27,7 +27,7 @@ public sealed record HeistWingRoute(int Intro, bool Flipped, IReadOnlyList<Heist
 
     // Regular contract, wing zero. The factory at 0x141d92b30 defaults to generation format 1.
     // 0x1424c2700 selects the last matching level. 0x141f44270 seeds each wing separately.
-    public static HeistWingRoute? Build(int area, int level, uint seed, int job, bool includeBranches = false)
+    public static HeistWingRoute? Build(int area, int level, uint seed, int job, bool includeBranches = false, int questGoal = -1)
     {
         var generation = ClientTables.Table("HeistGeneration").Where(r => r.Int("__col1") == 1
             && r.Int("Level") <= level).ToArray();
@@ -50,9 +50,10 @@ public sealed record HeistWingRoute(int Intro, bool Flipped, IReadOnlyList<Heist
         bool flipped = (random.Next() & 1) != 0;
 
         // The regular goal pool in 0x141f41fe0 uses a weight-100 reservoir over matching job rooms.
-        int goal = -1;
+        // A quest contract's room (HeistQuestContracts.HeistRoomsKey1, contract +0x4d) is the goal without a draw.
+        int goal = questGoal;
         uint total = 0;
-        foreach (var room in rooms)
+        foreach (var room in questGoal >= 0 ? [] : rooms)
         {
             if (room.Int("__col5") != 1 || room.Int("__col10") != 0
                 || job != room.IntOrNull("HeistJobsKey1")) continue;
