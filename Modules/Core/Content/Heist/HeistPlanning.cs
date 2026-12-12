@@ -269,6 +269,12 @@ public static class HeistPlanning
     static bool CrewQualified(Player player, HeistProgress.ProgressData progress, HeistWing[] revealedWings) =>
         revealedWings.Length > 0 && revealedWings.All(wing => ValidAssignments(player, progress, wing, allowEmpty: false));
 
+    // A quest-only rogue (Adiyah, Kurai) never joins a blueprint crew, only the contract that names them.
+    static bool ContractCrewQualified(Player player, HeistProgress.ProgressData progress, HeistContractPlan plan) =>
+        HeistTables.IsHiredRogue(plan.Wing.Crew[0])
+            ? CrewQualified(player, progress, [plan.Wing])
+            : HeistProgress.EffectiveJobLevel(player, progress, plan.Wing.Crew[0], plan.Wing.Jobs[0].Row) >= plan.Wing.Jobs[0].Level;
+
     static bool ValidAssignments(Player player, HeistProgress.ProgressData progress, HeistWing wing, bool allowEmpty)
     {
         if (!wing.Revealed || wing.Jobs.Count == 0 || wing.Crew.Count != wing.Jobs.Count) return false;
@@ -317,11 +323,7 @@ public static class HeistPlanning
             await PlayerOf(player).Tell("Select one rogue for every job on an unsigned contract.");
             return true;
         }
-        // A quest-only rogue (Adiyah, Kurai) never joins a blueprint crew, only the contract that names them.
-        bool qualified = HeistTables.IsHiredRogue(plan.Wing.Crew[0])
-            ? CrewQualified(player, HeistProgress.Load(player), [plan.Wing])
-            : HeistProgress.EffectiveJobLevel(player, HeistProgress.Load(player), plan.Wing.Crew[0], plan.Wing.Jobs[0].Row) >= plan.Wing.Jobs[0].Level;
-        if (!qualified)
+        if (!ContractCrewQualified(player, HeistProgress.Load(player), plan))
         {
             await PlayerOf(player).Tell("Assign a different rogue with the required job level to each slot.");
             return true;
@@ -354,7 +356,7 @@ public static class HeistPlanning
             if (!Current(player) || player.PlayerLife == 0 || HeistTrip.Current(player) is not null
                 || items.Items(row).FirstOrDefault() is not { } entry || entry.Id != slot
                 || Convert.ToHexString(entry.Item.Payload()) != payload
-                || !CrewQualified(player, HeistProgress.Load(player), [plan.Wing])
+                || !ContractCrewQualified(player, HeistProgress.Load(player), plan)
                 || !TryComputeMarkerSplit(items, coin, cost, out int fromMain, out int fromLocker)) return;
             if (fromMain > 0) main = items.Pay(PlayerInventories.MainInventory, coin, fromMain)
                 ?? throw new InvalidOperationException("Rogue's Markers disappeared from inventory");
