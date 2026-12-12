@@ -466,8 +466,10 @@ unique has its own (for Mageblood the Heavy Belt's +25-35 Strength). A unique's 
 and full tooltip. Chancing and most uniques' own mechanics remain open (#60).
 The six unique Heist contracts are each rogue's last quest contract on that rogue's repeatable contract base; the
 base's `HeistQuestContracts` row fixes the target, job, job level and crew (`ItemCatalog.WithQuestContract`, a
-`HeistContracts` AreaLevel of 0 taking the item level). Other contract bases stay out of `/item` and unique creation:
-only a module's roll gives them a contract.
+`HeistContracts` AreaLevel of 0 taking the item level, or the drop level when higher). `ItemCatalog.Create` gives every
+contract its data, so `/item` creates any contract: a quest base its fixed contract, a regular base (its `HeistAreas`
+`Contract_BaseItemTypesKey`) an unsigned one at its drop level with an equally likely job, tier and target (cache drops
+roll their own with the Atlas's weights).
 
 **Utility flask orb enchantments** (`FlaskEnchantments`, Game's flask handlers): Enkindling and Instilling
 use native generation types 21/22, first-match tag weights and effective mod ranges from Mods.dat.
