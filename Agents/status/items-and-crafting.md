@@ -127,8 +127,9 @@ Part of [Status](../Status.md); what to build next in this area is in
   (Impresence), Whispers of Infinity (Mana and Life costs paid as Energy Shield; per-minute costs still Mana), Pearl of
   Tsoatha's rolled slot supports (Helmet, Gloves, Boots, Passive Tree skills); most uniques' own mechanics are missing.
   Bino's spreads the strongest poison and regenerates nearby players and allied monsters; fresh client checks are pending.
-  Every client unique has a definition (from Path of Building, or the PoE wiki for those it lacks) but the maps,
-  Impossible Escape, watchstones and the six unique Heist contracts. Docs: [13](../docs/protocol/13-items.md) §2e, §8a.
+  Every client unique has a definition (from Path of Building, or the PoE wiki for those it lacks); Impossible
+  Escape is built in code as an Atlas foil reward and `/item` cannot create it, nor plain Heist contracts (only
+  cache rolls give those a contract). Docs: [13](../docs/protocol/13-items.md) §2e, §8a.
 - Ruthless items, flasks, drops and vendors. Docs: [league modes](../docs/game/league-modes.md).
 - Essence crafting. Docs: [13](../docs/protocol/13-items.md), "Essence crafting".
 - Quiver eligibility: every hand sends its weapon type. Docs: [13](../docs/protocol/13-items.md),
