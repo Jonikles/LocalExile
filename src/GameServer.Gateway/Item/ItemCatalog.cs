@@ -516,6 +516,9 @@ public sealed class ItemCatalog
         /// <summary>Referenced by DelveCraftingModifiers with a display name: socketable in Delve resonators.</summary>
         public bool IsFossil { get; init; }
 
+        /// <summary>A rogue's quest contract base's fixed contract (see <see cref="QuestContracts"/>), or null.</summary>
+        public QuestContractData? QuestContract { get; init; }
+
         /// <summary>BaseItemTypes.FragmentBaseItemTypesKey: the modern stackable Fragment Stash base row replacing a
         /// legacy unstackable fragment base, or null.</summary>
         public int? FragmentBaseItemTypesRow { get; init; }
@@ -1186,6 +1189,41 @@ public sealed class ItemCatalog
         };
     }
 
+    /// <summary>A quest contract's fixed HeistContract data: its HeistContracts AreaLevel (0: the item level), and its
+    /// HeistQuestContracts row's target (HeistObjectives row), job (HeistJobs row) at JobLevel, and crew (HeistNPCs rows).</summary>
+    public sealed record QuestContractData(byte AreaLevel, byte Objective, byte Job, byte JobLevel, IReadOnlyList<byte> Crew);
+
+    /// <summary>QuestContractData by BaseItemTypes row, for each HeistContracts row a HeistQuestContracts row names (the
+    /// rogues' repeatable quest contracts, which the six unique contracts use: Vengeful Contract is "Defeat the Vox
+    /// Twins", Lockpicking 5, crew Kurai).</summary>
+    static Dictionary<int, QuestContractData> QuestContracts()
+    {
+        var result = new Dictionary<int, QuestContractData>();
+        var contracts = ClientTables.TableOrEmpty("HeistContracts");
+        foreach (var q in ClientTables.TableOrEmpty("HeistQuestContracts"))
+            if (q.IntOrNull("HeistContractsKey") is int c && c >= 0 && c < contracts.Count
+                && contracts[c].IntOrNull("BaseItemTypesKey") is int baseRow
+                && q.IntOrNull("HeistObjectivesKey") is int o and >= 0 and <= byte.MaxValue
+                && q.IntOrNull("HeistJobsKey") is int j and >= 0 and <= byte.MaxValue)
+                result.TryAdd(baseRow, new((byte)Math.Clamp(contracts[c].Int("AreaLevel"), 0, 255), (byte)o, (byte)j,
+                    (byte)Math.Clamp(q.Int("JobLevel"), 1, 255), [.. q.Ints("HeistNPCsKey").Where(n => n is >= 0 and <= byte.MaxValue).Select(n => (byte)n)]));
+        return result;
+    }
+
+    /// <summary>The item with its base's fixed quest contract in <see cref="Item.HeistContractContentKey"/> (a fresh
+    /// seed; an AreaLevel of 0 takes the item level), or the item unchanged for any other base.</summary>
+    public static Item WithQuestContract(BaseType t, Item item, Random random)
+    {
+        if (t.QuestContract is not { } q) return item;
+        var w = new BlobWriter().U32((uint)random.NextInt64(1, 1L << 32))
+            .U8(q.AreaLevel > 0 ? q.AreaLevel : Math.Max(item.ItemLevel, (byte)1)).U8(q.Objective).U8(1).U8((byte)q.Crew.Count)
+            .U8(q.Job).U8(q.JobLevel);
+        foreach (byte member in q.Crew) w.U8(member);
+        var data = new Dictionary<string, string>(item.ContentData ?? new Dictionary<string, string>())
+            { [Item.HeistContractContentKey] = Convert.ToHexString(w.ToArray()) };
+        return item with { ContentData = data };
+    }
+
     private static (List<BaseType>, string?) Load(string folder, ModCatalog mods)
     {
         if (!ClientTables.Has("BaseItemTypes") || !ClientTables.Has("ItemVisualIdentity")) return ([], $"the BaseItemTypes or ItemVisualIdentity client table is missing from {ClientTables.DefaultPath}");
@@ -1285,6 +1323,7 @@ public sealed class ItemCatalog
         }
         var rows = new List<BaseType>();
         var clusters = ClusterJewels.Load(mods);
+        var questContracts = QuestContracts();
         var baseItemTypesTable = ClientTables.Table("BaseItemTypes");
         {
             foreach (var r in baseItemTypesTable)
@@ -1338,6 +1377,7 @@ public sealed class ItemCatalog
                         .. r.Ints("TagsKeys").Where(k => k < tagIds.Count).Select(k => tagIds[k])]),
                     ModDomain = r.Int("ModDomain"),
                     Cluster = clusters.GetValueOrDefault(rows.Count),
+                    QuestContract = questContracts.GetValueOrDefault(rows.Count),
                     GroundSize = r.IntOrNull("SizeOnGround") is int ground ? (byte)ground : (byte)1,
                     Quest = quest,
                     IgnoreQuantBonus = r.BoolOrNull("IgnoreQuantBonus") == true,
