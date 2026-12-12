@@ -13,10 +13,15 @@ sealed class HeistWingEncounter(HeistMissionController missions)
     const string Taken = "Heist.target", Lost = "Heist.failed", Completed = "Heist.paid";
     const byte Bag = PlayerInventories.MainInventory;
     sealed record Display(string Type, string? Model, IReadOnlyList<string> Components, StateMachineData Machine);
-    sealed record Case(uint Id, int Room, int X, int Y, Display Display, Item? Target)
+    // Slot: the index of a loose chest among its room's HeistChestMarkerSecondary points; -1 for the reward room's case.
+    sealed record Case(uint Id, int Room, int X, int Y, Display Display, Item? Target, int Slot = -1)
     {
-        public string Key => Target is null ? $"Heist.chest.{Room}" : Taken;
+        public bool Loose => Slot >= 0;
+        public string Key => Target is not null ? Taken : Loose ? LooseKey(Room, Slot) : $"Heist.chest.{Room}";
     }
+    static string LooseKey(int room, int slot) => $"Heist.loose.{room}.{slot}";
+    const string SecondaryMarker = "Metadata/Terrain/Leagues/Heist/Objects/HeistChestMarkerSecondary";
+    const string SecondaryPrefix = "Metadata/Chests/LeagueHeist/HeistChestSecondary";
     sealed class State
     {
         public readonly SemaphoreSlim Gate = new(1, 1);
@@ -35,8 +40,9 @@ sealed class HeistWingEncounter(HeistMissionController missions)
         foreach (var row in ClientTables.Table("HeistChests"))
         {
             int reward = row.Int("HeistChestTypesKey");
-            if (reward is not (0 or 1)) continue;
+            if (reward is not (0 or 1 or 2)) continue;
             if (ClientTables.Table("Chests").Row(row.Int("ChestsKey")) is not { } chest
+                || reward == 2 && chest.Text("Id")?.StartsWith(SecondaryPrefix, StringComparison.Ordinal) != true
                 || !types.TryGetValue(chest.Text("InheritsFrom") ?? "", out var type)) continue;
             var parts = ObjectTypes.Components(type);
             if (!QuestObject.CanSerialize(parts, true) || parts.Contains("HeistRewardDisplay") != (reward == 0)) continue;
@@ -51,7 +57,7 @@ sealed class HeistWingEncounter(HeistMissionController missions)
         return result;
     }
 
-    // HeistChests.HeistChestTypesKey selects display / reward room / path, independently
+    // HeistChests.HeistChestTypesKey selects display / reward room / loose (secondary) chest, independently
     // of the route's HeistChestRewardTypes row. Choose the matching job and faction model.
     static Display? Resolve(int area, int job, int reward)
     {
@@ -119,20 +125,41 @@ sealed class HeistWingEncounter(HeistMissionController missions)
                         : ((room.X * 2 + room.Width) * 23 / 2, (room.Y * 2 + room.Height) * 23 / 2, 0f);
                     if (point is null) (x, y) = p.Layout.Near((x, y));
                     var target = i == goal ? ItemCatalog.Create(Objective(p, plan)!) with { ItemLevel = plan.AreaLevel } : null;
-                    var obj = new QuestObject(x, y, def.Components, angle, Model: def.Model)
+                    await Show(new Case(0, i, x, y, def, target), angle);
+                }
+                // Loose chests stand at every room's HeistChestMarkerSecondary points, of the area's faction, drawn
+                // from the contract's seed so a new instance of the wing places the same ones.
+                var loose = Displays.Value.GetValueOrDefault(Area(plan))?
+                    .Where(d => d.Type.StartsWith(SecondaryPrefix, StringComparison.Ordinal)).ToArray() ?? [];
+                var draw = new Random(unchecked((int)plan.Seed));
+                for (int i = 0; i < rooms.Count && loose.Length > 0; i++)
+                {
+                    int slot = 0;
+                    foreach (var point in rooms[i].Room.Points.Where(pt => pt.Name == SecondaryMarker))
                     {
-                        StateMachine = ChestStates(def, instance.HasState(Taken) || mission.LockdownFinished ? 2
-                            : mission.LockdownActive ? 1 : 0),
-                        InteractionFlags = 1,
-                        RewardDisplay = target is null ? null : new RewardDisplayData(target),
-                    };
-                    uint id = instance.World.TakeObjectId();
-                    var box = new Case(id, i, x, y, def, target);
-                    state.Cases[id] = box;
-                    await SendWorldCreate(p, id, () => InstanceEntities.CreateObject(id, InstanceEntities.ObjectTypeHash(def.Type), obj.Blob()),
-                        $"Heist {def.Type} 0x{id:x} at ({x}, {y})", wake: true, awaitBirth: false);
+                        var def = loose[draw.Next(loose.Length)];
+                        int n = slot++;
+                        if (instance.HasState(LooseKey(i, n))) continue;
+                        var (x, y, angle) = AreaObjects.Place(rooms[i], point.X, point.Y, point.Angle);
+                        await Show(new Case(0, i, x, y, def, null, n), angle);
+                    }
                 }
                 state.Shown = true;
+
+                async Task Show(Case box, float angle)
+                {
+                    var obj = new QuestObject(box.X, box.Y, box.Display.Components, angle, Model: box.Display.Model)
+                    {
+                        StateMachine = ChestStates(box.Display, instance.HasState(Taken) || mission.LockdownFinished ? 2
+                            : mission.LockdownActive ? 1 : 0),
+                        InteractionFlags = 1,
+                        RewardDisplay = box.Target is null ? null : new RewardDisplayData(box.Target),
+                    };
+                    uint id = instance.World.TakeObjectId();
+                    state.Cases[id] = box with { Id = id };
+                    await SendWorldCreate(p, id, () => InstanceEntities.CreateObject(id, InstanceEntities.ObjectTypeHash(box.Display.Type), obj.Blob()),
+                        $"Heist {box.Display.Type} 0x{id:x} at ({box.X}, {box.Y})", wake: true, awaitBirth: false);
+                }
             }
         }
         finally { state.Gate.Release(); }
@@ -187,8 +214,9 @@ sealed class HeistWingEncounter(HeistMissionController missions)
             bool Ready() => !p.Closed && !p.LeavingArea && p.PlayerLife > 0 && p.Instance == instance
                 && PlayerActionCurrent(p, action) && PlayerWalk.InWalkUpRange(p.Walk.Position(AreaTime(p)), (box.X, box.Y), 3);
             if (!Ready() || instance.HasState(Taken) || missions.For(p).LockdownFinished || instance.HasState(box.Key)) return true;
-            // The player takes the target from its display at once; a reward room's case is the rogue's job.
-            if (box.Target is null)
+            // The player takes the target from its display and opens a loose chest at once; a reward room's case is the
+            // rogue's job.
+            if (box.Target is null && !box.Loose)
             {
                 var job = plan.Wing.Jobs[0];
                 byte crew = plan.Wing.Crew[0];
@@ -210,7 +238,8 @@ sealed class HeistWingEncounter(HeistMissionController missions)
             }
             else
             {
-                float alert = 0.35f * Math.Max(0, 100 + Bonus(p, plan, Stat.HeistContractAlertLevelPlusPct)
+                // A loose chest raises the alert far less than a reward room's (both estimates).
+                float alert = (box.Loose ? 0.05f : 0.35f) * Math.Max(0, 100 + Bonus(p, plan, Stat.HeistContractAlertLevelPlusPct)
                     + Bonus(p, plan, Stat.HeistContractAlertLevelFromChestsPlusPct)) / 100;
                 await missions.RaiseAlert(p, alert);
                 if (missions.For(p).LockdownActive) await Alarm(p, state, 1);
@@ -248,6 +277,14 @@ sealed class HeistWingEncounter(HeistMissionController missions)
             "Trinkets" => t.Id == "Metadata/Items/Trinkets/Trinket1",
             "Weapon" => t.Id.StartsWith("Metadata/Items/Weapons/", StringComparison.Ordinal) && ItemDrops.Droppable(t),
             "Armour" => t.Id.StartsWith("Metadata/Items/Armours/", StringComparison.Ordinal) && ItemDrops.Droppable(t),
+            "Jewellery" => (t.Id.StartsWith("Metadata/Items/Rings/", StringComparison.Ordinal)
+                || t.Id.StartsWith("Metadata/Items/Amulets/", StringComparison.Ordinal)
+                || t.Id.StartsWith("Metadata/Items/Belts/", StringComparison.Ordinal)) && ItemDrops.Droppable(t),
+            "Jewels" => t.Id.StartsWith("Metadata/Items/Jewels/Jewel", StringComparison.Ordinal) && ItemDrops.Droppable(t),
+            "StackedDecks" => t.Id == "Metadata/Items/DivinationCards/DivinationCardDeck",
+            "QualityCurrency" => t.Id is "Metadata/Items/Currency/CurrencyArmourQuality" or "Metadata/Items/Currency/CurrencyWeaponQuality"
+                or "Metadata/Items/Currency/CurrencyFlaskQuality" or "Metadata/Items/Currency/CurrencyGemQuality"
+                or "Metadata/Items/Currency/CurrencyMapQuality",
             "Essences" => t.Id.StartsWith("Metadata/Items/Currency/CurrencyEssence", StringComparison.Ordinal),
             "Fragments" => t.Id.StartsWith("Metadata/Items/MapFragments/CurrencyVaalFragment1_", StringComparison.Ordinal),
             "Blight" => t.Id.StartsWith("Metadata/Items/Currency/Mushrune", StringComparison.Ordinal),
@@ -259,17 +296,27 @@ sealed class HeistWingEncounter(HeistMissionController missions)
         var item = ItemCatalog.Create(type) with { ItemLevel = (byte)level };
         if (type.MaxStack > 1 && (type.Id == HeistTables.HeistCoinPath || kind == "Gold"))
             return item with { StackSize = (ushort)Math.Clamp(level, 1, (int)type.MaxStack) };
-        if (kind is "Armour" or "Weapon" or "Trinkets") return RollsFor(p).Alchemy(item, rng) ?? item;
+        if (kind is "Armour" or "Weapon" or "Trinkets" or "Jewellery" or "Jewels") return RollsFor(p).Alchemy(item, rng) ?? item;
         return item;
     }
 
     static async Task Reward(Player p, HeistContractPlan plan, Case box)
     {
-        var kind = ClientTables.Table("HeistChestRewardTypes")[plan.Route.Rooms[box.Room].Reward].Text("Id");
+        var kind = box.Loose ? LooseKind(box.Display.Type)
+            : ClientTables.Table("HeistChestRewardTypes")[plan.Route.Rooms[box.Room].Reward].Text("Id");
         var item = RollReward(p, plan.AreaLevel, kind, AreaRng(p));
         var ground = new WorldItemObject(box.X, box.Y, item);
         var id = p.Instance.Ground.Add(ground, p);
         await SendGroundItem(p, id, ground, $"Heist {kind} chest drops {ItemsFor(p).ByHash(item.TypeHash)?.Name}", justDropped: true);
+    }
+
+    // HeistChestSecondary{Kind}{Faction}: the reward family RollReward knows it by (others pay Rogue's Markers).
+    static string LooseKind(string type)
+    {
+        string kind = type[SecondaryPrefix.Length..];
+        foreach (string faction in new[] { "Thug", "Military", "Science", "Robot" })
+            if (kind.EndsWith(faction, StringComparison.Ordinal)) kind = kind[..^faction.Length];
+        return kind == "Weapons" ? "Weapon" : kind;
     }
 
     // Rogue equipment contributes only for the hired crew member, never every unlocked rogue.
