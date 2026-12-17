@@ -387,8 +387,9 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                 for (int i = 0; i < limit; i++)
                 {
                     string key = $"Heist.override.{plan.WingIndex}.{rogue}.{i}";
-                    // Estimated: no client or retail source for the 2500 ms override time.
-                    if (lastShown || !p.Instance.HasState(key)) return new(type, job, 2500, rogue, key);
+                    // The override keeps the chest's own heist_pick_time (its script: 5000 on the locked reward-room
+                    // and lockpick chests), which the client's job bar reads from the chest (0x141af4920).
+                    if (lastShown || !p.Instance.HasState(key)) return new(type, job, PickTime(display), rogue, key);
                 }
                 return null;
             }
@@ -402,8 +403,10 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
             || !states.TryGet("heist_lock_type", out int type)) return null;
         int job = ClientTables.Table("HeistLockType")[type].Int("HeistJobsKey");
         return HeistCrew.Slot(plan, job) < 0 ? null
-            : new(type, job, states.TryGet("heist_pick_time", out int time) ? time : 2500);
+            : new(type, job, PickTime(display));
     }
+
+    static int PickTime(Display display) => display.Machine.TryGet("heist_pick_time", out int time) ? time : 2500;
 
     static StateMachineData ChestStates(Player p, HeistContractPlan plan, Display display, int alarm, bool opened = false)
     {
