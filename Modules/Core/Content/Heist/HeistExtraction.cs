@@ -118,17 +118,31 @@ static class HeistExtraction
         return new(carried, dropped);
     }
 
-    public static bool Forfeit(Player p)
+    /// <summary>The wings a death now loses: the wing the player stands in if it is in lockdown, else (at the
+    /// entrance or in an escape corridor) every wing of the contract in lockdown.</summary>
+    internal static IReadOnlyList<HeistContractPlan> LockedDown(Player p, HeistMissionController missions) =>
+        p.Instance is null || HeistTrip.Current(p) is not { } run ? []
+            : (HeistTrip.WingAt(p) is { } wing ? [wing] : run.Wings).Where(w => missions.For(p, w).LockdownFinished).ToList();
+
+    /// <summary>Whether a contraband reservation is one of this wing's taken targets.</summary>
+    internal static bool Claims(Player p, HeistContractPlan plan, string reservation) =>
+        p.Instance.ContentState.TryGetValue(Choice(plan), out var list) && list.Split(',').Contains(reservation);
+
+    // A death in lockdown (`lockedDown`, from LockedDown) loses those wings even before their target is taken.
+    public static bool Forfeit(Player p, IReadOnlyList<HeistContractPlan>? lockedDown = null)
     {
-        if (HeistTrip.WingAt(p) is not { } plan || !p.Instance.ContentState.ContainsKey(Choice(plan))) return false;
-        p.Instance.ClearState(Member(plan, p));
-        if (HeistTrip.IsOwner(p) && !p.Instance.HasState(Secured(plan)))
+        List<HeistContractPlan> wings = [.. lockedDown ?? []];
+        if (HeistTrip.WingAt(p) is { } at && p.Instance.ContentState.ContainsKey(Choice(at))
+            && !wings.Any(w => w.WingIndex == at.WingIndex)) wings.Add(at);
+        bool lost = false;
+        foreach (var plan in wings)
         {
-            bool lost = p.Instance.SetState(Lost(plan));
+            p.Instance.ClearState(Member(plan, p));
+            if (!HeistTrip.IsOwner(p) || p.Instance.HasState(Secured(plan))) continue;
+            lost |= p.Instance.SetState(Lost(plan));
             if (plan.Quest != null) HeistQuest.Clear(p.Instance);
-            return lost;
         }
-        return false;
+        return lost;
     }
 
     /// <summary>The owner has the wing's target in hand: taken and, when it is an item, picked up.</summary>
