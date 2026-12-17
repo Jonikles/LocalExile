@@ -41,7 +41,9 @@ public static class HeistBlueprintRolls
         if (jobs.Length == 0) return null;
         var rewards = ClientTables.Table("HeistChestRewardTypes");
         int escape = -1;
-        var rooms = new List<(int Row, int Min, int Max, int Weight, HashSet<int> Jobs)>();
+        // HeistChestRewardTypes __col10 is the weight of a room revealed by paying: 0 on Trinkets, Armour and Weapon, the
+        // rooms "paid reveals never offer" (3.12.3). Rooms shown for free roll with Weight.
+        var rooms = new List<(int Row, int Min, int Max, int Weight, int PaidWeight, HashSet<int> Jobs)>();
         for (int row = 0; row < rewards.Count; row++)
         {
             var r = rewards[row];
@@ -50,7 +52,8 @@ public static class HeistBlueprintRolls
             if (!MatchesMode(r, hardMode)) continue;
             int weight = r.IntOrNull("Weight") ?? 0;
             if (weight <= 0 || row >= 128) continue;
-            rooms.Add((row, r.IntOrNull("MinLevel") ?? 0, r.IntOrNull("MaxLevel") ?? 100, weight, r.Ints("HeistJobsKey").ToHashSet()));
+            rooms.Add((row, r.IntOrNull("MinLevel") ?? 0, r.IntOrNull("MaxLevel") ?? 100, weight,
+                Math.Max(0, r.IntOrNull("__col10") ?? 0), r.Ints("HeistJobsKey").ToHashSet()));
         }
         if (escape < 0 || escape >= 128) return null;
 
@@ -72,16 +75,21 @@ public static class HeistBlueprintRolls
             if (allowed.Length == 0) allowed = rooms.Where(r => r.Min <= bpLevel && r.Max >= bpLevel).ToArray();
             if (allowed.Length == 0) return null;
 
-            int totalWeight = allowed.Sum(r => r.Weight);
+            var paid = allowed.Where(r => r.PaidWeight > 0).ToArray();
+            if (paid.Length == 0) paid = rooms.Where(r => r.Min <= bpLevel && r.Max >= bpLevel && r.PaidWeight > 0).ToArray();
             int roomCount = rng.Next(3, 7);
             var wingRooms = new List<HeistRoom>(roomCount + 2);
             for (int r = 0; r < roomCount; r++)
             {
-                int draw = rng.Next(totalWeight);
-                var selected = allowed[^1];
-                foreach (var candidate in allowed)
-                    if ((draw -= candidate.Weight) < 0) { selected = candidate; break; }
-                wingRooms.Add(new((byte)selected.Row, fullyRevealed || revealed && r < 2));
+                bool shown = fullyRevealed || revealed && r < 2;
+                // A hidden room is revealed later by paying, so it rolls from the paid-reveal weights.
+                bool byPaid = !shown && paid.Length > 0;
+                var pool = byPaid ? paid : allowed;
+                int draw = rng.Next(pool.Sum(c => byPaid ? c.PaidWeight : c.Weight));
+                var selected = pool[^1];
+                foreach (var candidate in pool)
+                    if ((draw -= byPaid ? candidate.PaidWeight : candidate.Weight) < 0) { selected = candidate; break; }
+                wingRooms.Add(new((byte)selected.Row, shown));
             }
             wingRooms.Add(new((byte)escape, revealed));
             wingRooms.Add(new((byte)escape, fullyRevealed));
