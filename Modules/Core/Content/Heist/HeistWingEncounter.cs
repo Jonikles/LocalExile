@@ -168,7 +168,7 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
 
         if (plan is not null)
         {
-            if (plan.Quest is not null) await HeistQuest.Enter(p, plan);
+            if (plan.Quest is not null) await HeistQuest.Enter(p, plan, missions.For(p, plan).LockdownFinished);
             await Activate(p, plan);
         }
         else if (!run.Blueprint && run.Quest is null) await HeistWingGuards.EntranceCrew(p, run);

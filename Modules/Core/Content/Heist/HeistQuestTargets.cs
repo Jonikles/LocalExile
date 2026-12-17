@@ -26,12 +26,16 @@ static partial class HeistQuest
 
     // HeistQuestObjectBase.ot and the standalone planting variants all read these
     // components. Positioned is always first, even on Tibbs2 where it is declared last.
-    static QuestObject Object(PlacedTileObject line, bool planted) =>
-        new(line.X, line.Y, ["Positioned", "Animated", "BaseEvents", "Transitionable", "MinimapIcon", "InteractionAction",
-            "StateMachine"], line.Rotation, line.Z, line.Model, TransitionState: (byte)(planted ? 2 : 1))
+    static readonly string[] ObjectComponents =
+        ["Positioned", "Animated", "BaseEvents", "Transitionable", "MinimapIcon", "InteractionAction", "StateMachine"];
+    static readonly byte ObjectInteraction = (byte)Array.IndexOf(ObjectComponents, "InteractionAction");
+
+    // After lockdown the objective takes no more clicks (see Update), also when it is created again.
+    static QuestObject Object(PlacedTileObject line, bool planted, bool lockedDown) =>
+        new(line.X, line.Y, ObjectComponents, line.Rotation, line.Z, line.Model, TransitionState: (byte)(planted ? 2 : 1))
         {
             StateMachine = new StateMachineData([0], 0, ["heist_alert"]),
-            InteractionFlags = 1, Scale = line.Scale, Flipped = line.Flip,
+            InteractionFlags = (byte)(lockedDown ? 0 : 1), Scale = line.Scale, Flipped = line.Flip,
         };
 
     public static bool Ready(Player p, HeistContractPlan plan) =>
@@ -83,7 +87,7 @@ static partial class HeistQuest
             instance.ContentState.TryRemove(key, out _);
     }
 
-    static async Task PlaceTarget(Player p, HeistContractPlan plan)
+    static async Task PlaceTarget(Player p, HeistContractPlan plan, bool lockdownFinished)
     {
         if (Target(p.Layout.Level) is not { } line) return;
         var instance = p.Instance;
@@ -110,7 +114,7 @@ static partial class HeistQuest
                 StateMachine = MeetingState(0),
             });
         }
-        else await Create(p, line, TargetKey, Object(line, instance.HasState(Planted)));
+        else await Create(p, line, TargetKey, Object(line, instance.HasState(Planted), lockdownFinished));
 
         foreach (var point in p.Layout.Level!.RoomObjects)
         {
@@ -153,6 +157,10 @@ static partial class HeistQuest
         {
             tracker.Alarm = alarm;
             await Track(p, alarm == 1 ? "HeistMissionAlarm" : "HeistMissionLockdown");
+            // Retail 3.28.0: display cases are no longer targetable once lockdown begins. HeistQuestObjectBase.ot
+            // has no heist_alert script, so the objective stops taking clicks (InteractionAction 0).
+            if (alarm == 2 && ObjectId(instance, TargetKey) is uint target and > 0 && p.Area.Objects.Has(target))
+                await SendWorldRecord(p, target, InstanceEntities.ComponentUpdate(target, ObjectInteraction, [0]), "Heist quest objective locked down");
         }
         if (alarm == 2 || p.Instance != instance || tracker.Goal is not { } goal) return;
         var at = p.Walk.Position(AreaTime(p));
