@@ -419,13 +419,28 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
             : machine.Set("heist_locked", 0);
     }
 
-    static async Task UpdateCase(Player player, HeistContractPlan plan, Case box, int alarm, bool opened)
+    // overrideType: the lockdown override (HeistLockType 9 or 10) the chest was opened with.
+    static async Task UpdateCase(Player player, HeistContractPlan plan, Case box, int alarm, bool opened, int? overrideType = null)
     {
         var parts = box.Display.Components.ToList();
         int machine = parts.IndexOf("StateMachine");
         if (machine >= 0)
-            await SendWorldRecord(player, box.Id, InstanceEntities.StateMachineUpdate(box.Id, (byte)machine,
-                ChestStates(player, plan, box.Display, alarm, opened)), $"Heist case {box.Key} alert {alarm} opened {opened}");
+        {
+            var states = ChestStates(player, plan, box.Display, alarm, opened);
+            // HeistChestBase.ot: on type 9 heist_locked 0 plays tibbs_explode and hides the chest; on type 10,
+            // 1 plays niles_explode a second later and 0 then ends the rig.
+            if (opened && overrideType is { } type)
+                states = states.Set("heist_lock_type", type).Set("heist_locked", type == 10 ? 1 : 0);
+            await SendWorldRecord(player, box.Id, InstanceEntities.StateMachineUpdate(box.Id, (byte)machine, states),
+                $"Heist case {box.Key} alert {alarm} opened {opened} override {overrideType}");
+            if (opened && overrideType == 10)
+            {
+                var area = player.Area;
+                SendAfter(player, 1, () => SendWorldRecord(player, box.Id, InstanceEntities.StateMachineUpdate(box.Id, (byte)machine,
+                    states.Set("heist_locked", 0)), $"Heist case {box.Key} Niles override done",
+                    still: () => ReferenceEquals(player.Area, area) && area.Objects.Has(box.Id)));
+            }
+        }
         int display = parts.IndexOf("HeistRewardDisplay");
         if (opened && display >= 0)
             await SendWorldRecord(player, box.Id, InstanceEntities.RewardDisplayUpdate(box.Id, (byte)display,
@@ -487,7 +502,7 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                 int alarm = Alarm();
                 if (alarm == 2 && job?.Charge is null || job != ChestLock(opener, plan, box.Display, alarm)) return;
                 if (job?.Charge is { } charge && !instance.SetState(charge)) return;
-                await Open(opener, plan, state, box, alarm);
+                await Open(opener, plan, state, box, alarm, job?.Specialist is null ? null : job.Value.Type);
             }
             finally { state.Gate.Release(); }
         }
@@ -501,7 +516,7 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
     static double DropDelay(Display display) => !Stays(display) ? 0
         : HeistAnimations.EventMs(display.Model, "open", "drop_loot") is { } ms ? ms / 1000.0 : ChestAnimations.ChestDropDelaySeconds;
 
-    async Task Open(Player p, HeistContractPlan plan, State state, Case box, int alarm)
+    async Task Open(Player p, HeistContractPlan plan, State state, Case box, int alarm, int? overrideType = null)
     {
         var instance = p.Instance;
 
@@ -517,7 +532,7 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                     // A target on the ground is acquired at its pickup (HeistQuest's area tick).
                     if (plan.Quest is not null && claim.Dropped is null) await HeistQuest.Acquired(p, plan);
                 }
-                await UpdateCase(p, plan, box, alarm, true);
+                await UpdateCase(p, plan, box, alarm, true, overrideType);
                 if (box.Target is null && Stays(box.Display))
                 {
                     // Chest.ot: opening_destroys = false. The chest swings open in place (0x01bd, recorded for late
