@@ -150,18 +150,22 @@ public sealed record HeistLayout(uint Seed, byte Contract, byte Objective, IRead
         for (int i = 0; i < Wings.Count; i++)
         {
             var wing = Wings[i];
-            if (!wing.Revealed) continue;
             int exit = routes.Count + 1, entry = exit + revealed, escape = exit;
-            // 0x141f44270 places the bypass only when it can connect two adjacent visible wings.
-            if (i + 1 < Wings.Count && Wings[i + 1].Revealed && wing.Rooms.Any(r => r is { Row: 0, Revealed: true }))
+            // 0x141f44270 draws a hall between every two wings and builds every wing, hidden ones too, before
+            // 0x141f43df0 drops the hidden wings and the halls that do not connect two adjacent visible wings.
+            // A hidden wing or hall that fails fails the whole generation.
+            if (i + 1 < Wings.Count)
             {
                 int hall = HeistWingRoute.IntroFor(biome, level, Seed, 1, i);
                 if (hall < 0) return null;
-                escape = 2 * revealed + entries.Count;
-                entries.Add(new(hall, escape, entry + 1));
+                if (wing.Revealed && Wings[i + 1].Revealed && wing.Rooms.Any(r => r is { Row: 0, Revealed: true }))
+                {
+                    escape = 2 * revealed + entries.Count;
+                    entries.Add(new(hall, escape, entry + 1));
+                }
             }
             if (HeistWingRoute.Build(biome, level, Seed, i, wing, intro, blueprint, quest, hardMode: hardMode) is not { } route) return null;
-            routes.Add(new Wing(i, routes.Count, entry, exit, escape, route));
+            if (wing.Revealed) routes.Add(new Wing(i, routes.Count, entry, exit, escape, route));
         }
         int? boss = quest?.IntOrNull("WorldAreasKey");
         int first = 1 + entries.Count + (boss == null ? 0 : 1);
