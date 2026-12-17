@@ -421,7 +421,7 @@ public sealed class HeistCacheEncounter
                         bpItem = RollHeistItemRarity(bpItem, rolls, rng);
                         if (!isCampaign && RandomRolls.Chance(stats.GetValueOrDefault(
                             Stat.MapBlueprintsDropWithAdditionalSpecialImplicitPctChance), 100, rng))
-                            bpItem = WithBlueprintRewardImplicit(bpItem, catalog.Mods, rng);
+                            bpItem = HeistContractDrops.WithRandomImplicit(bpItem, catalog.Mods, BlueprintRewardImplicits, rng);
                         drops.Add(new(bpItem, bpType));
                         continue;
                     }
@@ -460,10 +460,4 @@ public sealed class HeistCacheEncounter
         "HeistBlueprintRewardAlwaysEnchanted", "HeistBlueprintRewardAlwaysCurrencyScarab",
         "HeistBlueprintRewardAlwaysTrinket",
     ];
-
-    static Item WithBlueprintRewardImplicit(Item item, ModCatalog mods, Random rng)
-    {
-        var pool = BlueprintRewardImplicits.Select(mods.ById).OfType<ModCatalog.Mod>().ToArray();
-        return pool.Length == 0 ? item : item with { Mods = [.. item.Mods, pool[rng.Next(pool.Length)].Roll(ModSection.Implicit, rng)] };
-    }
 }

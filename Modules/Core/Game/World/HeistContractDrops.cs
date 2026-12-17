@@ -168,12 +168,17 @@ public sealed class HeistContractDrops
         // Atlas: "Non-Unique Heist Contracts found in your Maps have {0}% chance to have an additional Implicit Modifier",
         // one of the four contract implicits (client Mods, implicit generation, contract domain). Each equally likely.
         if (RandomRolls.Chance(atlas?.GetValueOrDefault(Stat.MapContractsDropWithAdditionalSpecialImplicitPctChance) ?? 0, 100, rng))
-        {
-            var pool = SpecialImplicits.Select(mods.ById).OfType<ModCatalog.Mod>().ToArray();
-            if (pool.Length > 0)
-                item = item with { Mods = [.. item.Mods, pool[rng.Next(pool.Length)].Roll(ModSection.Implicit, rng)] };
-        }
+            item = WithRandomImplicit(item, mods, SpecialImplicits, rng);
         return new(item, contract.Type);
+    }
+
+    /// <summary>The item with one more implicit: one of the client Mods rows <paramref name="ids"/>, each equally likely
+    /// (one draw for the pick). Ids missing from the catalog are skipped; the item is unchanged when none is left.
+    /// Used for the Atlas "additional special implicit" stats of contracts and blueprints.</summary>
+    public static Item WithRandomImplicit(Item item, ModCatalog mods, IReadOnlyList<string> ids, Random rng)
+    {
+        var pool = ids.Select(mods.ById).OfType<ModCatalog.Mod>().ToArray();
+        return pool.Length == 0 ? item : item with { Mods = [.. item.Mods, pool[rng.Next(pool.Length)].Roll(ModSection.Implicit, rng)] };
     }
 
     static readonly string[] SpecialImplicits =
