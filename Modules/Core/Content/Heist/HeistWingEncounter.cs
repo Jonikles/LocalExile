@@ -347,7 +347,7 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                 if (def is null) continue;
                 string key = $"Heist.chest.{plan.WingIndex}.{i}.{n++}";
                 bool opened = instance.HasState(key);
-                if (opened && (target is not null || !Stays(def))) continue;
+                if (opened && !Stays(def)) continue;
                 var (x, y, angle) = AreaObjects.Place(room, point.X, point.Y, point.Angle);
                 string objectKey = key + ".object";
                 if (!instance.ContentState.TryGetValue(objectKey, out var value) || !uint.TryParse(value, out uint id)
@@ -356,7 +356,7 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                     var obj = new QuestObject(x, y, def.Components, angle, Model: def.Model, Opened: opened)
                     {
                         StateMachine = ChestStates(p, plan, def, alarm, opened), InteractionFlags = opened ? (byte)0 : (byte)1,
-                        RewardDisplay = target is null ? null : new RewardDisplayData(target,
+                        RewardDisplay = target is null ? null : opened ? RewardDisplayData.Empty : new RewardDisplayData(target,
                             OpenAttempts: instance.HasState(key + ".cracked") ? 1 : 0),
                     };
                     id = instance.World.TakeObjectId();
@@ -508,8 +508,9 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
         }
     }
 
-    // A chest (not a target display) opens in place and keeps standing opened.
-    static bool Stays(Display display) => display.Components.Contains("Chest") && !display.Components.Contains("HeistRewardDisplay");
+    // A chest or target display opens in place and keeps standing opened (the display's "open" clip in
+    // relicdisplay.ao is the smash).
+    static bool Stays(Display display) => display.Components.Contains("Chest");
 
     // Loot appears at the drop_loot event of the chest model's "open" animation (e.g. ScienceChestTier2.ao 0.366 s,
     // HeistSafe.ao 2.309 s); models without one use the ordinary chest delay.
@@ -533,10 +534,10 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                     if (plan.Quest is not null && claim.Dropped is null) await HeistQuest.Acquired(p, plan);
                 }
                 await UpdateCase(p, plan, box, alarm, true, overrideType);
-                if (box.Target is null && Stays(box.Display))
+                if (Stays(box.Display))
                 {
-                    // Chest.ot: opening_destroys = false. The chest swings open in place (0x01bd, recorded for late
-                    // joiners) and stays opened.
+                    // Chest.ot: opening_destroys = false. The chest swings open (a display smashes) in place
+                    // (0x01bd, recorded for late joiners) and stays opened.
                     await ChestAnimations.Open(p, box.Id);
                     removed = true;
                 }
