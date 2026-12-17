@@ -28,6 +28,7 @@ static partial class HeistWingGuards
     public static void Register(IModuleContext module)
     {
         module.Lifetime.Own(MonsterKitHooks.AddEffectFilter(AllowEffect));
+        module.Lifetime.Own(MonsterModEffects.HandOverMore([Stat.HeistMonsterLifePlusPctFinalFromSextant], []));
         GameEvents.MapOpening.Add(module.Manifest.Id, PrepareSoldier);
         GameEvents.AreaTick.Add(module.Manifest.Id, SoldierTick);
         GameEvents.Experience.Add(module.Manifest.Id, gain =>
@@ -197,6 +198,9 @@ static partial class HeistWingGuards
                 Add(Stat.AttackSpeedPlusPct, Bonus(Stat.HeistReinforcementsAttackSpeedPlusPct));
                 Add(Stat.BaseCastSpeedPlusPct, Bonus(Stat.HeistReinforcementsCastSpeedPlusPct));
             }
+            // The "Chest rewards duplicated" contract implicit (and a sextant's map stat) give 100% more life.
+            Add(Stat.HeistMonsterLifePlusPctFinalFromSextant, Bonus(Stat.HeistMonsterLifePlusPctFinalFromSextant)
+                + Bonus(Stat.MapHeistMonsterLifePlusPctFinalFromSextant));
             if (side)
             {
                 Add(Stat.DamagePlusPct, Bonus(Stat.HeistContractSideAreaMonstersDamagePlusPct));
