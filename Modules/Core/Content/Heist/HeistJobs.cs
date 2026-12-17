@@ -255,16 +255,21 @@ static class HeistJobs
 
     // The client times the job bar itself (0x141eb0ee0): the job's speed stat,
     // then the rogue's job level against the HeistJobs row's coefficient, then
-    // the contract's objective completion time, 0.1 s at least. Speeds divide
-    // the time and negative ones multiply it. The base is the lockdown-adjusted
-    // pick time (NominalMs). The client also scales by the target's level with a
-    // coefficient that is 0 for every job, and reads the completion stat a second
-    // time around the target, which we have no source for.
-    internal static double Seconds(int job, int level, int timeMs, bool lockdown, Func<uint, int> get, bool securityDoor = false)
+    // the objective completion time, 0.1 s at least. Speeds divide the time and
+    // negative ones multiply it. The base is the lockdown-adjusted pick time
+    // (NominalMs). The client also scales by the target's level with a
+    // coefficient that is 0 for every job. It applies the completion stat twice,
+    // one after the other: the rogue's own value (its gear), then the area's
+    // value (the contract's mods), so +20% gear with -30% contract is
+    // 1.3 / 1.2 = 1.083x, not a summed -10% (1.1x).
+    internal static double Seconds(int job, int level, int timeMs, bool lockdown, Func<uint, int> rogue, Func<uint, int> area,
+        bool securityDoor = false)
     {
-        double seconds = Rate(NominalMs(job, timeMs, lockdown, get, securityDoor) / 1000d, get(Speed[job]));
+        int Both(uint stat) => rogue(stat) + area(stat);
+        double seconds = Rate(NominalMs(job, timeMs, lockdown, Both, securityDoor) / 1000d, Both(Speed[job]));
         seconds /= 1 + (level - 1) * ClientTables.Table("HeistJobs")[job].Real("__col4");
-        seconds = Rate(seconds, get(Stat.HeistContractObjectiveCompletionTimePlusPct));
+        seconds = Rate(seconds, rogue(Stat.HeistContractObjectiveCompletionTimePlusPct));
+        seconds = Rate(seconds, area(Stat.HeistContractObjectiveCompletionTimePlusPct));
         return Math.Clamp(seconds, 0.1, 30);
     }
 
@@ -316,7 +321,9 @@ static class HeistJobs
         // The client's job level (0x141eb11f0): each stat counts from 0 up, and the sum has no cap.
         tier += Math.Max(0, HeistCrew.Bonus(p, plan, Stat.HeistJobLevelPlus, hired))
             + Math.Max(0, HeistCrew.Bonus(p, plan, HeistProgress.JobLevelStatFor((byte)job), hired));
-        double seconds = Seconds(job, tier, timeMs, lockdown, key => HeistCrew.Bonus(p, plan, key, hired), securityDoor);
+        // Bonus with no rogue of that number counts only the area's (contract's) part.
+        int Area(uint key) => HeistCrew.Bonus(p, plan, key, byte.MaxValue);
+        double seconds = Seconds(job, tier, timeMs, lockdown, key => HeistCrew.Bonus(p, plan, key, hired) - Area(key), Area, securityDoor);
         int avoid = HeistCrew.Bonus(p, plan, Stat.HeistInterruptionResistancePct, hired);
         var order = new Order(p, plan, hired, job, tier, target, states, x, y, new Work(seconds, avoid, AreaRng(p)), complete) { Mark = mark };
         if (!orders.TryAdd(id, order))
