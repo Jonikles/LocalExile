@@ -206,6 +206,29 @@ public sealed class HeistMissionController
         if (locked is not null) await Timer(p, locked.SecondsLeft(AreaTime(p)), afterCreates);
     }
 
+    // The client's countdown runs on its UI clock (0x1404c3ad0: end = seconds + UI clock), which the Escape pause does
+    // not stop, while the deadline stands still with the area clock: hide the timer on pause, resend the time left after.
+    internal void OnPauseChanged(Player player, bool paused)
+    {
+        if (!Current(player) || !HeistTables.IsMissionArea(player.Layout.Id, player.Layout.Hash)
+            || HeistTrip.Current(player) is not { } run) return;
+        var state = HeistTrip.WingAt(player) is { } at ? For(player, at)
+            : run.Wings.Select(w => For(player, w)).FirstOrDefault(w => w.LockdownActive);
+        if (state is { LockdownActive: true }) _ = PauseTimer(player, state, paused);
+    }
+
+    static async Task PauseTimer(Player player, MissionState state, bool paused)
+    {
+        try
+        {
+            await state.Gate.WaitAsync();
+            // Sent under the gate: a lockdown that ends meanwhile sends its hide after this one, never before.
+            try { if (state.LockdownActive) await Timer(player, paused ? 0 : state.Resend(AreaTime(player))); }
+            finally { state.Gate.Release(); }
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException) { }
+    }
+
     static bool Locked(MissionState? state) => state is { LockdownActive: true } or { LockdownFinished: true };
 
     internal async Task RaiseAlert(Player player, HeistContractPlan plan, float delta, bool target = false)
