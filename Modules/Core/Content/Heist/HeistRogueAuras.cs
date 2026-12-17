@@ -7,17 +7,25 @@ static partial class HeistWingGuards
 {
     sealed record EquipmentAura(PlayerMinions.Aura? Allies, int Radius, int Min, int Max);
     sealed record CombatReady(int Effect, BuffSpec Buff, double Duration, double Delay, double Cooldown);
-    sealed record Support(byte Rogue, EquipmentAura? Aura, CombatReady? Huck)
+    sealed record Conversion(int Effect, double Duration, double Delay, double Cooldown);
+    sealed record Support(byte Rogue, EquipmentAura? Aura, CombatReady? Huck, Conversion? Niles = null)
     {
         public double CastAt;
         // The allied fighters holding this cast's Combat-Ready, and until when.
         public double BuffedUntil;
         public List<uint> Buffed = [];
+        // Niles' conversion: the enemy his cast aims at, then the enemy fighting for the crew and when it dies.
+        public uint ConvertTarget;
+        public uint Converted;
+        public double ConvertedUntil;
     }
 
     // A string owner stays the same object across a module reload, so a reload
     // cannot leave a buff behind that nothing removes.
     const string CombatReadyOwner = "Heist.CombatReady";
+    const double CrewTick = 0.25;
+    // How near Niles an enemy must be to take his conversion (Estimated: the skill's stat set names no range).
+    const int ConversionRange = 60;
 
     // The weapon suffix is exclusive. Resolve the signed crew's level, not the
     // level a monster of this area would have chosen for its innate abilities.
@@ -50,6 +58,21 @@ static partial class HeistWingGuards
     }
 
     static bool IsHuckCry(Player p, int effect) => SkillsFor(p).EffectId(effect) == "HeistHuckGrantBuff";
+    static bool IsConversion(Player p, int effect) => SkillsFor(p).EffectId(effect) == "HeistConversion";
+
+    // Niles' HeistConversion (in his monster variety's kit): a 1.5 s cast, 15 s cooldown and
+    // 10 s duration that deals no damage. The enemy fights for the crew, then dies (poewiki,
+    // "Niles, the Interrogator").
+    static Conversion? Niles(Player p, byte hired)
+    {
+        var skills = SkillsFor(p);
+        int effect = skills.EffectRow("HeistConversion");
+        int row = ClientTables.Table("HeistNPCs")[hired].Int("MonsterVarietiesKey");
+        if (effect < 0 || Monsters.Find(row.ToString())?.GrantedEffects?.Contains(effect) != true) return null;
+        int duration = skills.EffectStats(effect, 1).FirstOrDefault(s => s.Item1 == Stat.BaseSkillEffectDuration).Item2;
+        return duration <= 0 ? null : new(effect, duration / 1000d,
+            skills.CastTimeMs(effect) / 1000d, skills.CooldownMs(effect, 1) / 1000d);
+    }
 
     static CombatReady Huck(Player p)
     {
@@ -67,11 +90,12 @@ static partial class HeistWingGuards
     static void SupportCrew(Player player, HeistContractPlan plan, Duty duty, double dt)
     {
         if ((duty.Refresh -= dt) > 0) return;
-        duty.Refresh = 0.25;
+        duty.Refresh = CrewTick;
         duty.Crew ??= duty.Hired.Select(hired => new Support(hired,
             Equipment(player, stat => HeistCrew.Bonus(player, plan, stat, hired)),
-            HeistCrew.Bonus(player, plan, Stat.HeistNpcDisplayHuckCombat, hired) != 0 ? Huck(player) : null))
-            .Where(s => s.Aura != null || s.Huck != null).ToArray();
+            HeistCrew.Bonus(player, plan, Stat.HeistNpcDisplayHuckCombat, hired) != 0 ? Huck(player) : null,
+            Niles(player, hired)))
+            .Where(s => s.Aura != null || s.Huck != null || s.Niles != null).ToArray();
         foreach (var support in duty.Crew)
             SupportRogue(player, CompanionId(player, plan, support.Rogue), support, plan.WingIndex);
     }
@@ -81,9 +105,16 @@ static partial class HeistWingGuards
         double now = AreaTime(player);
         // Expire Combat-Ready before the body check, so it still ends once Huck is dead or gone.
         if (support.BuffedUntil > 0 && now >= support.BuffedUntil) EndCombatReady(player, support);
+        // Dies on the last crew tick before the conversion would hand the enemy back to its own side.
+        if (support.Converted != 0 && now >= support.ConvertedUntil - CrewTick)
+        {
+            _ = KillConverted(player, support.Converted);
+            support.Converted = 0;
+        }
         if (!player.Area.Monsters.TryGetValue(id, out var ally) || ally.Dead) return;
         if (support.Aura is { Allies: { } allies }) SyncAllyNpcAura(player, id, ally, allies, now);
         else if (support.Aura is { } aura) SyncAllyNpcPride(player, id, ally, aura.Radius, aura.Min, aura.Max, now);
+        if (support.Niles is { } conversion) ConvertEnemy(player, id, ally, conversion, support, now);
 
         // Huck plays his warcry (HeistHuckGrantBuff, a MasterGrantBuff action)
         // and the buff lands at the end of its cast time. Keep the cooldown on
@@ -111,6 +142,71 @@ static partial class HeistWingGuards
         // walk, swing or job, frozen in one pose. The instant action runs without its animation.
         _ = SendWorldRecord(player, id, InstanceProtocol.InstantAction(id, skill, at.X, at.Y),
             $"Heist Huck 0x{id:x} casts Combat-Ready with skill 0x{skill:x}");
+    }
+
+    // Niles casts at the nearest enemy that can be converted; at the end of the cast it turns
+    // to the crew's side (the Conversion Trap rules: no uniques, no invulnerable or immune monsters).
+    static void ConvertEnemy(Player player, uint id, SpawnedMonster ally, Conversion conversion, Support support, double now)
+    {
+        if (support.CastAt > 0)
+        {
+            if (now < support.CastAt) return;
+            support.CastAt = 0;
+            uint target = support.ConvertTarget;
+            support.ConvertTarget = 0;
+            if (!player.Area.Monsters.TryGetValue(target, out var enemy) || !Convertible(enemy)) return;
+            support.Converted = target;
+            support.ConvertedUntil = now + conversion.Duration;
+            Console.WriteLine($"[heist] Niles 0x{id:x} converts 0x{target:x} for {conversion.Duration:0.#} s");
+            _ = MakeMonsterAlly(player, target, conversion.Duration);
+            return;
+        }
+        if (support.Converted != 0 || now < ally.KitReadyAt.GetValueOrDefault(conversion.Effect) || now < ally.BusyUntil
+            || !ally.Aggro || player.Minions.Attacks.ContainsKey(id)) return;
+        var from = ally.Walk.Position(now);
+        uint pick = 0;
+        long best = (long)ConversionRange * ConversionRange;
+        foreach (var (enemyId, enemy) in player.Area.MonstersNear(from, ConversionRange))
+        {
+            if (!Convertible(enemy)) continue;
+            var pos = enemy.Walk.Position(now);
+            long dx = pos.X - from.X, dy = pos.Y - from.Y;
+            if (dx * dx + dy * dy > best) continue;
+            best = dx * dx + dy * dy;
+            pick = enemyId;
+        }
+        if (pick == 0 || ally.SkillIds.FirstOrDefault(s => s.Effect == conversion.Effect).Id is not (> 0 and var skill)) return;
+        ally.KitReadyAt[conversion.Effect] = now + conversion.Cooldown;
+        support.CastAt = now + conversion.Delay;
+        support.ConvertTarget = pick;
+        ally.BusyUntil = support.CastAt;
+        ally.Walk.Order(from.X, from.Y, now);
+        var at = player.Area.Monsters[pick].Walk.Position(now);
+        // An instant action, as Huck's warcry (SupportRogue): an ordered action can freeze the rogue's pose.
+        _ = SendWorldRecord(player, id, InstanceProtocol.InstantAction(id, skill, at.X, at.Y),
+            $"Heist Niles 0x{id:x} casts Conversion at 0x{pick:x} with skill 0x{skill:x}, cooldown {conversion.Cooldown:0.#} s");
+    }
+
+    static bool Convertible(SpawnedMonster m) =>
+        m is { Hostile: true, Dead: false, Life: > 0, WorldHidden: false, Asleep: false, Invulnerable: false, ScriptHeld: false }
+        && m.Rarity != MonsterRarity.Unique && m.Effects[Stat.CannotBeConvertedOrDominated] == 0;
+
+    // The converted enemy dies where it stands and counts as a kill by the crew.
+    static async Task KillConverted(Player player, uint id)
+    {
+        SpawnedMonster? body;
+        using (ProjectileMutation(player))
+        {
+            // Whatever side it is on now: Conversion Trap's expiry may have handed it back a moment earlier.
+            if (!player.Area.Monsters.TryGetValue(id, out body) || body.Dead || body.Life <= 0) return;
+            body.Life = 0;
+            body.Dead = true;
+            body.ActionGeneration++;
+            CleanupDeadMonsterLocked(player.Area, id, body);
+        }
+        Console.WriteLine($"[heist] Niles' converted 0x{id:x} dies");
+        await SendWorldRecord(player, id, InstanceProtocol.LifeUpdate(id, 0), $"0x01b1 Heist converted 0x{id:x} dies");
+        await MonsterKilled(player, id, body, byMinion: true, byHit: false);
     }
 
     // The allied fighters near Huck (the rogues, Huck himself) take the same stats

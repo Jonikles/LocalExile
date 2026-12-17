@@ -429,7 +429,7 @@ static partial class HeistWingGuards
         Dictionary<uint, int> gear = plan.Wing.Crew.Contains(hired)
             ? HeistCrew.Combat(player, plan, escaping: false, hired) : [];
         var kit = CombatKit(player, type, level, gear);
-        // Kurai's finale, the job actions, Huck's warcry and Vinderi's triggered explosion are Actor skills, never
+        // Kurai's finale, the job actions, Huck's warcry, Niles' conversion and Vinderi's triggered explosion are Actor skills, never
         // selectable attacks. The job actions are the client's HeistLockPick channel (it times and draws the job bar
         // and takes the 2 s hit setback) and the ram through a strength door (HeistJobs.IsJobSkill).
         var skills = SkillsFor(player);
@@ -445,7 +445,7 @@ static partial class HeistWingGuards
         }
         if (plan.Quest?.Index == 33 && hired == 10 && type.Row == 8776) Grant(HeistQuest.KuraiExecute);
         foreach (int effect in type.GrantedEffects ?? [])
-            if (HeistJobs.IsJobSkill(effect) || IsHuckCry(player, effect)) Grant(effect);
+            if (HeistJobs.IsJobSkill(effect) || IsHuckCry(player, effect) || IsConversion(player, effect)) Grant(effect);
         // Vinderi's swing sets off his triggered explosion where it lands: the
         // client draws it only as that granted skill's triggered action.
         int explosion = skills.EffectRow("GAHeistVinderiTriggeredExplosion");
