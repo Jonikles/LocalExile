@@ -258,7 +258,6 @@ sealed partial class HeistTravel(HeistMissionController missions)
             if (view.Adiyah != native || !Valid(p, native))
             {
                 await ClosePortal(p, view, native);
-                await PlayerOf(p).Tell("That Heist is no longer available to you.");
                 return true;
             }
             await ChangeArea(p, native.Visit, "Heist entrance");
@@ -273,7 +272,6 @@ sealed partial class HeistTravel(HeistMissionController missions)
             if (!Available(p, trip))
             {
                 await Remove(p, view, portal.Id);
-                await PlayerOf(p).Tell("That Heist is no longer available to you.");
                 return true;
             }
             if (!p.Closed && !p.LeavingArea && p.PlayerLife > 0 && p.PendingTransfer is null)

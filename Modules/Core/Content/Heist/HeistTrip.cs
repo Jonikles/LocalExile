@@ -168,11 +168,7 @@ static class HeistTrip
         if (player.PendingTransfer is not null || Layout(plan) is null) return false;
         byte row = plan.Blueprint ? HeistTables.BlueprintMissionRow : HeistTables.ContractMissionRow;
         // Retail takes the contract from Adiyah's slot as the portal opens; the save keeps it until the first arrival.
-        if (await HeistSignature.Take(player, row, entry, cost, crew, LeagueFor(player).HardMode) is not { } token)
-        {
-            await PlayerOf(player).Tell("The contract or your Rogue's Markers changed. Nothing was taken.");
-            return true;
-        }
+        if (await HeistSignature.Take(player, row, entry, cost, crew, LeagueFor(player).HardMode) is not { } token) return true;
         player.ModuleWindow = null;
         player.ModuleWindowAnchor = null;
         int signing = await HeistTravel.Retire(player);
@@ -311,7 +307,7 @@ static class HeistTrip
             {
                 if (Ready(player.Layout.Level, plan) && plan.Wings.All(w => HeistWingEncounter.Supported(player, w)))
                     player.Instance.SetState(Paid);
-                else await PlayerOf(player).Tell("This Blueprint Wing could not be prepared.");
+                else module.Log($"{CharacterName(player)}: Blueprint Wing not prepared in {plan.Area} seed {player.Seed}");
                 return;
             }
             bool returning = player.Instance.HasState(Paid);
@@ -321,8 +317,6 @@ static class HeistTrip
                 || (!returning && !await HeistPlanning.Begin(player, plan, data.GetValueOrDefault(Token))))
             {
                 module.Log($"{CharacterName(player)}: contract not admitted in {plan.Area} seed {player.Seed}");
-                await PlayerOf(player).Tell(returning ? "That Heist is no longer available to you."
-                    : "Unable to start that Heist.");
                 // A refused first arrival would refuse again: give the signer the kept contract and Markers back
                 // (HeistSignature). A full inventory keeps them for the next try.
                 if (!returning && IsOwner(player) && data.GetValueOrDefault(Token) is { } token)
@@ -351,7 +345,7 @@ static class HeistTrip
             if (!await WorldOf(player).WalkUpTo(x, y, 10, at)) return true;
             if (Current(player) is not { } run || !await HeistExtraction.Collect(player, run, leaving: true))
             {
-                await PlayerOf(player).Tell("Make room in your inventory for the reward before leaving.");
+                await HeistModule.SendNoRoom(player, "Heist reward before leaving");
                 return true;
             }
             await Return(player, hub);

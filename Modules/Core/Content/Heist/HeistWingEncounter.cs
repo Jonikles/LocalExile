@@ -190,7 +190,7 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
             if (p.Instance.SetState($"Heist.voice.enter.{plan.WingIndex}")) await HeistJobs.SayCrew(p, plan, HeistJobs.EnterLine);
         }
         else if (!await HeistExtraction.Collect(p, run))
-            await PlayerOf(p).Tell("Make room in your inventory, then use the exit portal to collect your reward.");
+            await HeistModule.SendNoRoom(p, "Heist reward on return");
     }
 
     // HeistEnterFinalRoom (8) plays once per wing when the player first stands
@@ -455,7 +455,7 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
         if (p.Closed || p.LeavingArea || p.PlayerLife == 0 || instance.HasState(box.Key)) return true;
         if (box.Target is not null && !HeistTrip.IsOwner(p))
         {
-            await PlayerOf(p).Tell("Only the Heist leader can take the target.");
+            await HeistModule.SendBackendError(p, HeistModule.PartyPromotionRequired, "PartyPromotionRequired (target)");
             return true;
         }
         var mission = missions.For(p, plan);

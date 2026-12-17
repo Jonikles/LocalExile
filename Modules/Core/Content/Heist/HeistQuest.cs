@@ -145,7 +145,13 @@ static partial class HeistQuest
         if ((q.Int("__col13") & 255) != 0) Add(Stat.MapMonstrousTreasureNoMonsters, 1);
     }
 
-    public static string? Refusal(Player p, HeistContractPlan plan)
+    // ClientStrings rows (0-based): "You must talk to the Client before embarking on this mission." and "You must talk to
+    // the Client and obtain the required Quest Item before embarking on this mission."
+    const ushort ItemErrorHeistQuestNotStarted = 5428, ItemErrorHeistQuestMissingItem = 5427;
+
+    /// <summary>Why a quest contract cannot start: the ClientStrings row of its message (null: a completed contract,
+    /// which has none) and a log label; null when it may start.</summary>
+    public static (ushort? Row, string Label)? Refusal(Player p, HeistContractPlan plan)
     {
         if (plan.Quest is not { } q) return null;
         var flags = p.Character.LeagueQuestFlags;
@@ -153,11 +159,11 @@ static partial class HeistQuest
         // the briefing and the plant (ItemErrorHeistQuestNotStarted, ItemErrorHeistQuestMissingItem),
         // and a briefing row needs only the carried contract, so a held contract runs once briefed.
         bool done = flags.Contains(q.Int("__col4"));
-        if (done && q.IntOrNull("WorldAreasKey") == null) return "You have already completed this contract.";
+        if (done && q.IntOrNull("WorldAreasKey") == null) return (null, "contract already completed");
         if (!done && (!flags.Contains(q.Int("__col12")) || q.Index == 0 && !flags.Contains(866)))
-            return "Speak to the client about this contract first.";
+            return (ItemErrorHeistQuestNotStarted, "ItemErrorHeistQuestNotStarted");
         if (q.IntOrNull("BaseItemTypesKey") is int plant && Carried(p, plant) is null)
-            return $"Bring {ItemsFor(p).Row(plant)?.Name} with you.";
+            return (ItemErrorHeistQuestMissingItem, "ItemErrorHeistQuestMissingItem");
         return null;
     }
 

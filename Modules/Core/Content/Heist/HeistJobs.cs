@@ -539,11 +539,7 @@ static class HeistJobs
             if (order.Watch) await JobState(runner, id, ally, -1, -1);
             if (live) await order.Complete(p);
             if (order.FreedDoorway) await HeistBarriers.RestoreDoorway(runner, order.Target);
-            // No client text exists for a rogue that cannot reach its job
-            // (Estimated wording).
-            // The order is gone, so the same object can be ordered again.
-            if (stuck && !order.Progress.Started && p.Instance == runner.Instance && !p.Closed && !p.LeavingArea && p.PlayerLife != 0)
-                await PlayerOf(p).Tell($"{ally.Variety?.Name} cannot reach the job.");
+            // The order is gone, so the same object can be ordered again. No client message names an unreachable job.
             if (order.Job == 4 && order.Watch) await HeistBarriers.Working(runner, order.Target, false);
         }
     }

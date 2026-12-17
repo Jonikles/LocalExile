@@ -117,8 +117,7 @@ public static class HeistPlanning
         ItemErrorHeistNPCTooLowLevel = 5393;
 
     static Task SendItemError(Player player, ushort row, string label) =>
-        PlayerOf(player).Send(InstanceProtocol.GameMessage(InstanceProtocol.GameMessageSource.ClientString, row),
-            $"0x0018 Heist planning refused: {label}");
+        HeistModule.SendClientString(player, row, $"planning refused: {label}");
 
     /// <summary>Inventory placement guards for rows 44 (Contract), 45..53 (Rogue Ally Equipment), 54 (Trinket), 55 (Blueprint), and 56 (Heist Locker).</summary>
     public static string? Refusal(Player player, byte row, Item item)
@@ -197,7 +196,7 @@ public static class HeistPlanning
         });
         if (blocked)
         {
-            await PlayerOf(player).Tell("The Blueprint in the planning slot has no wings to plan. Free inventory space to take it back.");
+            await HeistModule.SendNoRoom(player, "wingless Blueprint stays in the planning slot");
             return false;
         }
         if (placed is null) return true;
@@ -206,7 +205,6 @@ public static class HeistPlanning
             [removedId], []), $"0x00bf inventory {PlayerInventories.InventoryId(slot)}: remove wingless blueprint {removedId}");
         await modPlayer.Send(InstanceItems.InventoryChange(PlayerInventories.InventoryId(to), items.NextRevision(to), [], [placed]),
             $"0x00bf inventory {PlayerInventories.InventoryId(to)}: add item {placed.Id} at ({placed.X}, {placed.Y})");
-        await modPlayer.Tell("This Blueprint has no wings to plan, so it was returned to your inventory.");
         return true;
     }
 
@@ -361,7 +359,7 @@ public static class HeistPlanning
 
         var items = ItemsOf(player);
 
-        string? failure = null;
+        bool failed = false;
         int revealedWingCount = 0;
         uint removedBpId = 0;
         InventoryItem? replaced = null;
@@ -382,7 +380,7 @@ public static class HeistPlanning
             if (ItemsFor(player).ByHash(confirmedItem.TypeHash) is not { Class: "HeistBlueprint" } type
                 || HeistBlueprintPlan.Build(confirmedItem, type.Row) is null)
             {
-                failure = "That blueprint cannot be prepared. Your blueprint and Rogue's Markers were kept.";
+                failed = true;
                 return;
             }
             if (items.Remove(HeistTables.BlueprintMissionRow, bpEntry.Id) is null)
@@ -391,11 +389,8 @@ public static class HeistPlanning
             replaced = items.Add(HeistTables.BlueprintMissionRow, bpEntry.X, bpEntry.Y, confirmedItem);
         });
 
-        if (failure is not null)
-        {
-            await PlayerOf(player).Tell(failure);
-            return true;
-        }
+        // No client message names a Blueprint that cannot be built: it stays unconfirmed.
+        if (failed) return true;
         if (replaced is null) return true;
 
         await PlayerOf(player).Send(
@@ -460,8 +455,7 @@ public static class HeistPlanning
         if (entry is null || ItemsFor(player).ByHash(entry.Item.TypeHash) is not { } type
             || (grand ? type.Class != "HeistBlueprint" : type.Class != "HeistContract" && !HeistQuest.IsContract(type)))
         {
-            // A Grand Heist's Begin button needs a Blueprint in the slot, so only the contract side explains itself.
-            if (!grand) await PlayerOf(player).Tell("Place a Heist Contract into Adiyah's contract slot first.");
+            // The Begin button needs an item in the slot, so this is a stale request: no client message for it.
             return true;
         }
         var plan = grand ? HeistBlueprintPlan.Build(entry.Item, type.Row)
@@ -481,9 +475,10 @@ public static class HeistPlanning
             return true;
         }
 
-        if (plan.Quest is not null && HeistQuest.Refusal(player, plan) is { } failure)
+        if (plan.Quest is not null && HeistQuest.Refusal(player, plan) is { } refusal)
         {
-            await PlayerOf(player).Tell(failure);
+            // A contract already completed has no client message: it is refused without a word.
+            if (refusal.Row is { } message) await SendItemError(player, message, refusal.Label);
             return true;
         }
         var stats = ItemModStats.Sum([entry.Item], ItemsFor(player).Mods);
@@ -495,8 +490,9 @@ public static class HeistPlanning
             await SendItemError(player, ItemErrorCantAffordMission, $"ItemErrorCantAffordMission ({cost} Markers)");
             return true;
         }
+        // A layout that cannot be built has no client message: nothing is taken.
         if (!await HeistTrip.Start(module, player, plan, entry, cost, stats, rogues))
-            await PlayerOf(player).Tell("That Heist layout is unavailable. Your items were kept.");
+            module.Log($"{CharacterName(player)}: Heist layout unavailable for {plan.Area}");
         return true;
     }
 

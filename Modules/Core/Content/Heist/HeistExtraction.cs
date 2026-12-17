@@ -81,7 +81,7 @@ static class HeistExtraction
             {
                 // Some quest objectives are proximity triggers checked every frame.
                 if (index >= 0 || instance.SetState($"Heist.full.{plan.WingIndex}"))
-                    await PlayerOf(p).Tell("Make room in your inventory before taking the Heist target.");
+                    await HeistModule.SendNoRoom(p, "Heist target");
                 return null;
             }
         }
@@ -182,6 +182,15 @@ static class HeistExtraction
 
     // The 3.29 contract UI compares the area with the character's reveal threshold (0x1404bea40).
     static int RevealLevel(int level) => Math.Clamp((int)(level * 1.142f - 12.9f), 0, 68);
+
+    // ClientStrings row: "This Contract's level was too low to grant Blueprint Reveals. Complete higher level Contracts
+    // to gain Blueprint Reveals."
+    const ushort HeistContractNoRevealCharLevelTooHighPostContract = 5480;
+
+    /// <summary>The owner finished a contract below the character's reveal threshold, so <see cref="Grant"/> gave no
+    /// reveals.</summary>
+    static bool OutLevelled(Player p, HeistContractPlan plan) => !plan.Blueprint && HeistTrip.IsOwner(p)
+        && plan.AreaLevel < RevealLevel(Progression.LevelFor(p.Character.Experience, CharacterStats.LevelStarts));
 
     static void Grant(Player p, HeistContractPlan plan, HeistProgress.ProgressData data, List<InstanceHeist.JobExperience> gains)
     {
@@ -315,6 +324,9 @@ static class HeistExtraction
                 if (owner && plan.Quest is not null) await HeistQuest.Complete(p, plan);
             }
             await HeistProgress.SendState(p, progress, "Heist wing complete");
+            if (OutLevelled(p, plan))
+                await HeistModule.SendClientString(p, HeistContractNoRevealCharLevelTooHighPostContract,
+                    "HeistContractNoRevealCharLevelTooHighPostContract");
             await HeistContractTracker.Refresh(p, plan);
             if (!p.Closed && !p.LeavingArea && p.Instance == instance) await ExitConversation(p, plan);
         }
