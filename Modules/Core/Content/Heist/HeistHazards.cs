@@ -345,4 +345,191 @@ static partial class HeistHazards
             if (group.Door >= 0) await HeistBarriers.OpenRelated(player, plan, group.Door);
         }
     }
+
+    // Reinforcement exits: the emerge doors, drone towers, vent covers and portal spawners a level places for its alarm
+    // waves. Their .ot scripts are server_only, so the client shows them only when the server creates them.
+    sealed record Exit(uint Id, PlacedTileObject Tile, string Name, string[] Parts, StateMachineData Closed,
+        StateMachineData Open, bool Blocks)
+    {
+        public volatile bool IsOpen;
+        public double ShutAt;
+    }
+    sealed class ExitTable
+    {
+        public readonly SemaphoreSlim Gate = new(1, 1);
+        public readonly ConcurrentDictionary<int, Exit[]> Wings = [];
+        // Open portal spawners waiting to close, recounted under Gate.
+        public int Portals;
+    }
+    static readonly ConditionalWeakTable<InstanceState, ExitTable> ExitTables = new();
+    const string ExitPortal = "PortalSpawner";
+    // In generated wings an alarm point's exit stands on it or 10-13 cells away; nothing lies at 14-21 cells, and the
+    // far group (22-26 cells, Courts and Mansion) is a door across the room, too far to walk out of. A wave without an
+    // exit in reach just appears.
+    const int ExitReach = 16;
+    // Estimated: how long a portal spawner stays open after its wave walks out.
+    const double PortalSeconds = 3;
+
+    // Closed and open states, from each type's .ot: door_emerge plays open on heist_alert 2 and drops its
+    // TriggerableBlockage; dronetower removes its glow on heist_alert 2; HeistRobotDroneTower* parks a drone on
+    // activate 0 and deletes it on 1; the vent cover plays open_01 then close_01 on any change of elevate;
+    // HeistPortalSpawnerBase opens on visible 1 and stops rendering on 0.
+    static Exit? DescribeExit(uint id, PlacedTileObject tile, string name)
+    {
+        string[] robot = ["Positioned", "BaseEvents", "StateMachine"];
+        string[] portal = ["Positioned", "BaseEvents", "StateMachine", "Animated"];
+        return name switch
+        {
+            "Door_Emerge" or "SideDoor_Emerge" =>
+                new(id, tile, name, Wall, States(("heist_alert", 0)), States(("heist_alert", 2)), true),
+            "DroneTower" or "DroneTowerSide" =>
+                new(id, tile, name, Prop, States(("heist_alert", 0)), States(("heist_alert", 2)), false),
+            "HeistRobotDroneTowerLow" or "HeistRobotDroneTowerMid" or "HeistRobotDroneTowerHigh" =>
+                new(id, tile, name, robot, States(("activate", 0)), States(("activate", 1)), false),
+            "ThaumaturgyVentSpawnerCover" or "ThaumaturgyVentSpawnerCover_Side" => new(id, tile, name, Prop,
+                States(("heist_alert", 0), ("start_vent", 0), ("spawnvariant", 0), ("elevate", 0)),
+                States(("heist_alert", 0), ("start_vent", 0), ("spawnvariant", 0), ("elevate", 1)), false),
+            _ when name.EndsWith(ExitPortal, StringComparison.Ordinal) =>
+                new(id, tile, name, portal, States(("visible", 0)), States(("visible", 1)), false),
+            _ => null,
+        };
+    }
+
+    /// <summary>Creates the wing's reinforcement exits, closed unless a wave already opened them.</summary>
+    public static async Task ShowExits(Player p, HeistContractPlan plan)
+    {
+        // As for Placements: a desynced level has not registered these types.
+        if (p.LevelDesynced) return;
+        var instance = p.Instance;
+        var table = ExitTables.GetOrCreateValue(instance);
+        await table.Gate.WaitAsync();
+        try
+        {
+            if (instance != p.Instance || p.LeavingArea || table.Wings.ContainsKey(plan.WingIndex)) return;
+            var rooms = HeistTrip.Rooms(p, plan);
+            var level = p.Layout.Level!;
+            var exits = new List<Exit>();
+            foreach (var tile in level.RoomObjects.Concat(level.TileQuestObjects))
+            {
+                if (!tile.Type.Contains("/Heist/Objects/", StringComparison.Ordinal)) continue;
+                if (!rooms.Any(room => tile.X / 23 >= room.X && tile.X / 23 < room.X + room.Width
+                    && tile.Y / 23 >= room.Y && tile.Y / 23 < room.Y + room.Height)) continue;
+                string name = tile.Type[(tile.Type.LastIndexOf('/') + 1)..];
+                string key = $"Heist.exit.{plan.WingIndex}.{name}.{tile.X}.{tile.Y}";
+                if (!instance.ContentState.TryGetValue(key, out var existing) || !uint.TryParse(existing, out uint id)
+                    || !p.Area.Objects.Has(id)) id = instance.World.TakeObjectId();
+                if (DescribeExit(id, tile, name) is not { } exit) continue;
+                // The other exits stay as the wave left them. A portal closes again after its wave: one left
+                // open from before a reload closes on the next step.
+                exit.IsOpen = instance.HasState(key + ".open");
+                if (exit.IsOpen && name.EndsWith(ExitPortal, StringComparison.Ordinal))
+                    exit.ShutAt = p.Area.Objects.Has(id) ? AreaTime(p) : 0;
+                if (exit.ShutAt <= 0 && name.EndsWith(ExitPortal, StringComparison.Ordinal)) exit.IsOpen = false;
+                if (!p.Area.Objects.Has(id))
+                {
+                    string? model = string.IsNullOrEmpty(tile.Model) ? null : tile.Model;
+                    byte[] blob = new QuestObject(tile.X, tile.Y, exit.Parts, tile.Rotation, tile.Z, model,
+                        Blocked: exit.Blocks && !exit.IsOpen)
+                    {
+                        StateMachine = exit.IsOpen ? exit.Open : exit.Closed, Scale = tile.Scale, Flipped = tile.Flip,
+                    }.Blob();
+                    if (!await SendWorldCreate(p, id, () => InstanceEntities.CreateObject(id,
+                        InstanceEntities.ObjectTypeHash(tile.Type), blob),
+                        $"Heist exit {name} wing {plan.WingIndex} at ({tile.X}, {tile.Y}), open={exit.IsOpen}, id=0x{id:x}",
+                        wake: true, awaitBirth: false)) continue;
+                    instance.ContentState[key] = id.ToString();
+                }
+                exits.Add(exit);
+            }
+            table.Wings[plan.WingIndex] = [.. exits];
+            table.Portals = table.Wings.Values.Sum(wing => wing.Count(exit => exit.ShutAt > 0));
+        }
+        finally { table.Gate.Release(); }
+    }
+
+    /// <summary>The portal spawners placed in a room: the Laboratory's rooms have no alarm tiles.</summary>
+    public static IEnumerable<(int X, int Y)> Portals(Player p, PlacedRoom room)
+    {
+        if (p.Layout.Level is not { } level) yield break;
+        foreach (var tile in level.RoomObjects.Concat(level.TileQuestObjects))
+        {
+            if (tile.Type.EndsWith(ExitPortal, StringComparison.Ordinal) && tile.X / 23 >= room.X
+                && tile.X / 23 < room.X + room.Width && tile.Y / 23 >= room.Y && tile.Y / 23 < room.Y + room.Height)
+                yield return (tile.X, tile.Y);
+        }
+    }
+
+    /// <summary>An exit a reinforcement walks out of: where it stands, and whether it is a portal spawner (the guard
+    /// appears on it rather than in front of it).</summary>
+    public sealed record ExitSpot(int X, int Y, string Name, bool Portal);
+
+    /// <summary>The exit nearest an alarm point, within <see cref="ExitReach"/>, or null.</summary>
+    public static ExitSpot? NearestExit(Player p, HeistContractPlan plan, int x, int y)
+    {
+        if (!ExitTables.TryGetValue(p.Instance, out var table) || !table.Wings.TryGetValue(plan.WingIndex, out var exits))
+            return null;
+        Exit? nearest = null;
+        int best = ExitReach * ExitReach + 1;
+        foreach (var exit in exits)
+        {
+            int dx = exit.Tile.X - x, dy = exit.Tile.Y - y, d = dx * dx + dy * dy;
+            if (d < best) (nearest, best) = (exit, d);
+        }
+        return nearest is null ? null
+            : new(nearest.Tile.X, nearest.Tile.Y, nearest.Name, nearest.Name.EndsWith(ExitPortal, StringComparison.Ordinal));
+    }
+
+    /// <summary>Opens an exit for a wave. <paramref name="wave"/> holds the exits this wave already opened, so the
+    /// wave's guards (admitted at once) change each exit once.</summary>
+    public static async Task OpenExit(Player p, HeistContractPlan plan, ExitSpot spot, ISet<ExitSpot> wave)
+    {
+        var instance = p.Instance;
+        if (!ExitTables.TryGetValue(instance, out var table)) return;
+        await table.Gate.WaitAsync();
+        try
+        {
+            if (instance != p.Instance || !table.Wings.TryGetValue(plan.WingIndex, out var exits)
+                || exits.FirstOrDefault(e => e.Tile.X == spot.X && e.Tile.Y == spot.Y && e.Name == spot.Name) is not { } exit
+                || !wave.Add(spot)) return;
+            if (spot.Portal)
+            {
+                exit.ShutAt = AreaTime(p) + PortalSeconds;
+                table.Portals = table.Wings.Values.Sum(wing => wing.Count(e => e.ShutAt > 0));
+            }
+            // A vent cover plays its open-and-close on every change of elevate, so each wave toggles it once.
+            bool vent = exit.Name.StartsWith("ThaumaturgyVent", StringComparison.Ordinal);
+            if (exit.IsOpen && !vent) return;
+            var machine = vent && exit.IsOpen ? exit.Closed : exit.Open;
+            exit.IsOpen = !(vent && exit.IsOpen);
+            instance.SetState($"Heist.exit.{plan.WingIndex}.{exit.Name}.{exit.Tile.X}.{exit.Tile.Y}.open");
+            await SendWorldRecord(p, exit.Id, InstanceEntities.StateMachineUpdate(exit.Id,
+                (byte)Array.IndexOf(exit.Parts, "StateMachine"), machine), $"Heist exit {exit.Name} 0x{exit.Id:x} at ({exit.Tile.X}, {exit.Tile.Y}) opens");
+            if (exit.Blocks) await SendWorldRecord(p, exit.Id, InstanceEntities.BlockageUpdate(exit.Id, false), null);
+        }
+        finally { table.Gate.Release(); }
+    }
+
+    /// <summary>Closes the portal spawners whose waves have walked out.</summary>
+    public static async Task ShutExits(Player p, HeistContractPlan plan)
+    {
+        var instance = p.Instance;
+        if (!ExitTables.TryGetValue(instance, out var table) || Volatile.Read(ref table.Portals) == 0) return;
+        await table.Gate.WaitAsync();
+        try
+        {
+            if (instance != p.Instance || !table.Wings.TryGetValue(plan.WingIndex, out var exits)) return;
+            double now = AreaTime(p);
+            foreach (var exit in exits)
+            {
+                if (exit.ShutAt <= 0 || exit.ShutAt > now) continue;
+                exit.IsOpen = false;
+                exit.ShutAt = 0;
+                instance.ClearState($"Heist.exit.{plan.WingIndex}.{exit.Name}.{exit.Tile.X}.{exit.Tile.Y}.open");
+                await SendWorldRecord(p, exit.Id, InstanceEntities.StateMachineUpdate(exit.Id,
+                    (byte)Array.IndexOf(exit.Parts, "StateMachine"), exit.Closed), $"Heist exit {exit.Name} 0x{exit.Id:x} closes");
+            }
+            table.Portals = table.Wings.Values.Sum(wing => wing.Count(e => e.ShutAt > 0));
+        }
+        finally { table.Gate.Release(); }
+    }
 }

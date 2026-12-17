@@ -222,6 +222,7 @@ static partial class HeistWingGuards
             if (lockdown)
             {
                 var points = Spawners(room).ToList();
+                if (points.Count == 0) points.AddRange(HeistHazards.Portals(player, room));
                 if (points.Count == 0)
                 {
                     if (side || HeistTrip.Door(player, plan, i) is not { } door) continue;
@@ -1017,6 +1018,64 @@ static partial class HeistWingGuards
             $"Heist guard 0x{id:x} {action}");
     }
 
+    static readonly string[] WalkEmergeEffects = ["WalkEmergeHeistGuard", "WalkEmergeHeistThug", "WalkEmergeHeistScience",
+        "WalkEmergeHeistScienceRat", "WalkEmergeHeistRobotElevator", "WalkEmergeHeistRobotSkitterbot",
+        "WalkEmergeHeistFriedrichSlave"];
+
+    // Where a reinforcement appears: on a portal spawner, or on the first open floor cell in front of a door, tower
+    // or vent, on the line from it to the alarm point.
+    static (int X, int Y) EmergeStart(Player p, HeistHazards.ExitSpot exit, (int X, int Y) alarm)
+    {
+        foreach (var cell in ClientPathfinder.Line((exit.X, exit.Y), alarm))
+            if (p.Layout.WalkableFor(cell.X, cell.Y, 1) && !p.Barrier.Contains(cell)) return cell;
+        return alarm;
+    }
+
+    // A reinforcement opens its exit and walks out of it: the variety's WalkEmergeHeist* skill (walk_emerge_distance,
+    // cast time) on the WalkEmerge action, as Betrayal's walk-out. Out of a door it walks toward its alarm point; off a
+    // portal, or a tower or vent standing on the alarm point itself, toward the room's centre. A variety without the skill (drones, skeletons) just appears.
+    static async Task Emerge(Player p, HeistContractPlan plan, uint id, int room, HeistHazards.ExitSpot exit,
+        (int X, int Y) alarm, ISet<HeistHazards.ExitSpot> wave)
+    {
+        await HeistHazards.OpenExit(p, plan, exit, wave);
+        if (!p.Area.Monsters.TryGetValue(id, out var m) || m.Dead) return;
+        var catalog = SkillsFor(p);
+        var effects = WalkEmergeEffects.Select(catalog.EffectRow).Where(row => row > 0).ToHashSet();
+        if (m.Variety?.GrantedEffects?.FirstOrDefault(effects.Contains) is not (> 0 and var effect)
+            || catalog.ActionSkillId("WalkEmerge") is not { } skill) return;
+        double now = AreaTime(p);
+        var from = m.Walk.Position(now);
+        var toward = alarm;
+        if (exit.Portal || Math.Abs(exit.X - alarm.X) + Math.Abs(exit.Y - alarm.Y) <= 6)
+        {
+            var rooms = HeistTrip.Rooms(p, plan);
+            if (room < 0 || room >= rooms.Count) return;
+            var r = rooms[room];
+            toward = ((r.X * 2 + r.Width) * 23 / 2, (r.Y * 2 + r.Height) * 23 / 2);
+        }
+        double cells = catalog.EffectStats(effect, plan.AreaLevel).FirstOrDefault(s => s.Item1 == Stat.WalkEmergeDistance).Item2
+            / WorldUnits.PerCell;
+        double length = Math.Sqrt(Math.Pow(toward.X - from.X, 2) + Math.Pow(toward.Y - from.Y, 2));
+        if (length < 1 || cells <= 0) return;
+        var aim = (from.X + (int)Math.Round((toward.X - from.X) * Math.Min(1, cells / length)),
+            from.Y + (int)Math.Round((toward.Y - from.Y) * Math.Min(1, cells / length)));
+        var to = from;
+        foreach (var cell in ClientPathfinder.Line(from, aim))
+        {
+            if (cell == from) continue;
+            if (!m.Walk.Floor(cell.X, cell.Y) || p.Barrier.Contains(cell)) break;
+            to = cell;
+        }
+        double seconds = catalog.CastTimeMs(effect) / 1000d;
+        now = AreaTime(p);
+        m.ActionGeneration++;
+        m.BusyUntil = now + seconds;
+        if (to != from) m.Walk.Slide(to.X, to.Y, seconds, now);
+        await SendWorldRecord(p, id, InstanceProtocol.ActionStartedNow(id, from.X, from.Y, to.X, to.Y, skill, m.NextSequence(),
+            0x0800, id), $"Heist guard 0x{id:x} out of {exit.Name} at ({exit.X}, {exit.Y}): created ({from.X}, {from.Y}), "
+            + $"WalkEmerge -> ({to.X}, {to.Y}) in {seconds:0.###} s");
+    }
+
     static async Task SettlePoses(Player p, Duty duty)
     {
         double now = AreaTime(p);
@@ -1201,6 +1260,8 @@ static partial class HeistWingGuards
             await March(player, duty);
             return;
         }
+        await HeistHazards.ShutExits(player, plan);
+        if (player.Closed || player.LeavingArea || instance != player.Instance) return;
         if (duty.Next >= waves.Length || (duty.Remaining -= dt) > 0) return;
         // Estimated stagger. Queue one room at a time from the target back
         // towards the exit, never another full alarm wave on host handoff.
@@ -1220,6 +1281,7 @@ static partial class HeistWingGuards
     {
         var instance = player.Instance;
         bool Current() => !player.Closed && !player.LeavingArea && ReferenceEquals(instance, player.Instance);
+        var wave = new HashSet<HeistHazards.ExitSpot>();
         // Only mark a slot on actual admission, under the same world gate that
         // checks current. Kills stay dead and a new host can finish a partial wave.
         async Task Admit(Guard guard)
@@ -1230,8 +1292,11 @@ static partial class HeistWingGuards
                 Recover(instance, duty, guard);
                 return;
             }
-            var (x, y) = player.Layout.Validated((guard.X, guard.Y));
-            if (Math.Abs(x - guard.X) > 20 || Math.Abs(y - guard.Y) > 20) return;
+            // A reinforcement appears at the exit beside its alarm point, then walks out of it.
+            var exit = reinforcement ? HeistHazards.NearestExit(player, plan, guard.X, guard.Y) : null;
+            var start = exit is null ? (guard.X, guard.Y) : EmergeStart(player, exit, (guard.X, guard.Y));
+            var (x, y) = player.Layout.Validated(start);
+            if (Math.Abs(x - start.Item1) > 20 || Math.Abs(y - start.Item2) > 20) return;
             uint spawned = await SpawnEncounterMonster(player, Initial(guard, reinforcement), plan.AreaLevel, guard.Rarity, x, y,
                 guard.Mods, Available, id =>
                 {
@@ -1242,6 +1307,8 @@ static partial class HeistWingGuards
             // Posted guards stand relaxed until the alarm; reinforcements arrive alert.
             if (spawned != 0 && Relaxes(guard.Type) && Current())
                 await Pose(player, spawned, reinforcement ? AlertStance : RelaxedStance);
+            if (spawned != 0 && exit is not null && Current())
+                await Emerge(player, plan, spawned, guard.Room, exit, (guard.X, guard.Y), wave);
         }
         using (HoldMonstersRemaining(player))
         {
@@ -1257,6 +1324,8 @@ static partial class HeistWingGuards
         bool Current() => !player.Closed && !player.LeavingArea && ReferenceEquals(instance, player.Instance);
         if (!Current()) return;
         var duty = Watch(player, plan);
+        await HeistHazards.ShowExits(player, plan);
+        if (!Current()) return;
         if (lockdown)
         {
             foreach (byte hired in duty.Hired)
