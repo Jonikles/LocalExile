@@ -923,6 +923,12 @@ static partial class HeistWingGuards
             await SetMonsterStateAsync(player, id, m, SupportsBotBuff(guard.Type)
                 ? [("heist_alert", 1), ("fight", 2), ("patrolling", 0), ("bot_buff", 2), ("alert_visuals", Caster(guard.Type.Row) ? 1 : 0)]
                 : [("heist_alert", 1), ("fight", 2), ("patrolling", 0), ("alert_visuals", Caster(guard.Type.Row) ? 1 : 0)]);
+            if (!Relaxes(guard.Type) || instance != player.Instance || player.LeavingArea || player.Closed) continue;
+            // A guard still in its ChangeToStance1 clip ends it in the alert set.
+            if (duty.Poses.TryGetValue(id, out var pose)) duty.Poses[id] = pose with { Stance = AlertStance };
+            else if (StanceOf(player, id) == RelaxedStance)
+                await Shift(player, duty, id, m, "ChangeToStance3", AlertStance);
+            else await Pose(player, id, AlertStance);
         }
         duty.Alerted = duty.Posted;
     }
@@ -949,6 +955,11 @@ static partial class HeistWingGuards
                 int next = active ? 2 : 0;
                 if (fight != next)
                     await SetMonsterStateAsync(player, id, m, [("fight", next), ("alert_visuals", active && Caster(row) ? 1 : 0)]);
+                if (active && StanceOf(player, id) == RelaxedStance && !duty.Poses.ContainsKey(id))
+                {
+                    if (instance != player.Instance || player.LeavingArea || player.Closed) return;
+                    await Shift(player, duty, id, m, "ChangeToStance1", CombatStance);
+                }
             }
             if (row is not (8832 or 8834 or 8935 or 8951)) continue;
             if (instance != player.Instance || player.LeavingArea || player.Closed) return;
@@ -962,6 +973,57 @@ static partial class HeistWingGuards
                 await SetMonsterStateAsync(player, id, m, "beaming", effect == 8192 ? 1 : 0);
             else if (row == 8951)
                 await SetMonsterStateAsync(player, id, m, "ping_epk", effect is 9703 or 9705 or 9707 ? 1 : 0);
+        }
+    }
+
+    // Heist guard .act files: stance1 the fighting set, stance2 "Relaxed" (guarding idle and walk), stance3 "Alert"
+    // (jog). MonsterVarieties.Stance opens them in stance2. The Actor byte is zero based.
+    const byte CombatStance = 0, RelaxedStance = 1, AlertStance = 2;
+
+    static bool Relaxes(MonsterCatalog.Variety type) =>
+        ClientTables.Table("MonsterVarieties")[type.Row].Text("Stance") == "stance2";
+
+    static byte StanceOf(Player p, uint id) =>
+        p.Instance.World.MonsterOrigins.TryGetValue(id, out var origin) ? origin.Object.ActorStance : CombatStance;
+
+    // Update the shared create as well as the current viewers' stance.
+    static Task Pose(Player p, uint id, byte stance)
+    {
+        var origins = p.Instance.World.MonsterOrigins;
+        if (!origins.TryGetValue(id, out var origin) || origin.Object.ActorStance == stance) return Task.CompletedTask;
+        origins[id] = origin with { Object = origin.Object with { ActorStance = stance } };
+        return SendWorldRecord(p, id, InstanceProtocol.SetStance(id, stance, InstanceProtocol.WorldOrderKey(id), 0xa001),
+            $"Heist guard 0x{id:x} stance {stance + 1}");
+    }
+
+    // Play a relaxed guard's transition clip, and switch its set when the clip ends: a stance update in the
+    // action's frame would cut the clip. A guard already mid-action switches at once.
+    // The stance2 set's ChangeToStance1 and ChangeToStance3 play alert_transition_01, the clip of the variety's root
+    // ChangeToStance2 pool (.act), so its extracted length times the switch; 1 s only without that pool.
+    static Task Shift(Player p, Duty duty, uint id, SpawnedMonster m, string action, byte stance)
+    {
+        double now = AreaTime(p);
+        var catalog = SkillsFor(p);
+        if (catalog.ActionSkillId(action) is not { } skill || m.Asleep || m.BusyUntil > now || m.Variety is not { } type)
+            return Pose(p, id, stance);
+        double seconds = (catalog.MonsterContact(type.Id, "ChangeToStance2", 0) is { } clip
+            && clip.Animation.StartsWith("alert_transition", StringComparison.Ordinal) ? clip.LengthMs : 1000) / 1000d;
+        var at = m.Walk.Position(now);
+        m.Walk.Teleport(at.X, at.Y, now);
+        m.ActionGeneration++;
+        m.BusyUntil = now + seconds;
+        duty.Poses[id] = (stance, now + seconds);
+        return SendWorldRecord(p, id, InstanceProtocol.ActionStartedNow(id, at.X, at.Y, at.X, at.Y, skill, m.NextSequence(), 0x0800, id),
+            $"Heist guard 0x{id:x} {action}");
+    }
+
+    static async Task SettlePoses(Player p, Duty duty)
+    {
+        double now = AreaTime(p);
+        foreach (var (id, pose) in duty.Poses)
+        {
+            if (pose.At > now || !duty.Poses.TryRemove(id, out _)) continue;
+            if (p.Area.Monsters.TryGetValue(id, out var m) && !m.Dead) await Pose(p, id, pose.Stance);
         }
     }
 
@@ -997,6 +1059,8 @@ static partial class HeistWingGuards
         public double Remaining, Walk, Refresh, NextVisual;
         public bool Reverse, Recovered, Posted, Alerted, Fighting;
         public Support[]? Crew;
+        // The stance a guard takes when its transition clip ends, by guard id (see Shift).
+        public readonly ConcurrentDictionary<uint, (byte Stance, double At)> Poses = new();
         // The rogues' hit observers, by rogue id (see Observe).
         public readonly ConcurrentDictionary<uint, Observed> Observers = new();
     }
@@ -1117,6 +1181,11 @@ static partial class HeistWingGuards
     static async Task Step(Player player, HeistContractPlan plan, Duty duty, double dt)
     {
         var instance = player.Instance;
+        if (!duty.Poses.IsEmpty)
+        {
+            await SettlePoses(player, duty);
+            if (player.Closed || player.LeavingArea || instance != player.Instance) return;
+        }
         if ((duty.NextVisual -= dt) <= 0)
         {
             duty.NextVisual = .1;
@@ -1163,13 +1232,16 @@ static partial class HeistWingGuards
             }
             var (x, y) = player.Layout.Validated((guard.X, guard.Y));
             if (Math.Abs(x - guard.X) > 20 || Math.Abs(y - guard.Y) > 20) return;
-            await SpawnEncounterMonster(player, Initial(guard, reinforcement), plan.AreaLevel, guard.Rarity, x, y,
+            uint spawned = await SpawnEncounterMonster(player, Initial(guard, reinforcement), plan.AreaLevel, guard.Rarity, x, y,
                 guard.Mods, Available, id =>
                 {
                     instance.SetState(guard.Slot);
                     instance.ContentState[guard.Slot + ".id"] = id.ToString();
                     duty.Roster.TryAdd(id, guard with { X = x, Y = y });
                 }, guard.Icon > 0 && !NativeScout(guard) ? [(Stat.MonsterMinimapIcon, guard.Icon)] : null);
+            // Posted guards stand relaxed until the alarm; reinforcements arrive alert.
+            if (spawned != 0 && Relaxes(guard.Type) && Current())
+                await Pose(player, spawned, reinforcement ? AlertStance : RelaxedStance);
         }
         using (HoldMonstersRemaining(player))
         {
