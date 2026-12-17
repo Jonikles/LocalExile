@@ -401,6 +401,7 @@ static partial class HeistWingGuards
                 "MPWHeistLockpickerDaggerToss" or "MPWHeistLockpickerDaggerTossFan"
                 or "MPSHeistNilesSpellProjectile" or "GSHeistNilesPulse" or "HeistHuckMelee"
                 or "HeistTibbsMelee1" or "HeistTibbsMelee2" or "HeistTibbsMelee3" or "HeistTibbsMelee4" or "GAHeistTibbsSlam"
+                or "GAHeistTibbsChargeStun"
                 or "HeistNenetMeleeArrow" or "HeistNenetMeleeArrowFan" or "HeistVinderiMelee"
                 or "HeistTullinaMelee" or "Melee2HeistTullina"
                 or "MPSHeistGiannaSpellProjectile" or "MPSHeistGiannaSpellProjectile2" or "MMSHeistIslaMortar"
