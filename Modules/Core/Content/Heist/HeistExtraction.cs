@@ -338,36 +338,49 @@ static class HeistExtraction
         return complete;
     }
 
-    // The world handler drops the whole conversation if any participant is absent.
-    // Match the speakers in audio order, including repeated turns by the same NPC.
-    internal static ushort? ExitRow(byte rogue)
+    // NPCConversations scenes by DialogueEvent: 0 HeistEnterContract, 19 HeistExitContract.
+    internal const int EnterScene = 0, ExitScene = 19;
+
+    // A scene among the wing's living rogues (and the driver, on leaving), like the client's own pick for
+    // HeistSelectedForContract (0x141eb2320): with two or more present, a scene whose speakers are all present,
+    // by the row's weight (__col4: 10 normal, 1 rare). The world handler drops the whole conversation if any
+    // participant is absent; participants go in the order the speakers first talk. False when none fits.
+    internal static async Task<bool> PlayScene(Player p, HeistContractPlan plan, int dialogueEvent, uint driver = 0)
     {
-        var npcs = ClientTables.Table("NPCs");
+        var heistNpcs = ClientTables.Table("HeistNPCs");
+        Dictionary<int, uint> present = [];
+        if (driver != 0 && ClientTables.Table("NPCs").First("Id", HeistStock.Adiyah) is { } adiyah) present[adiyah.Index] = driver;
+        foreach (byte hired in plan.Wing.Crew.Distinct())
+        {
+            uint id = HeistWingGuards.CompanionId(p, plan, hired);
+            if (id != 0 && p.Area.Monsters.TryGetValue(id, out var ally) && !ally.Dead
+                && ally.Variety?.Row == heistNpcs[hired].Int("MonsterVarietiesKey")
+                && heistNpcs[hired].IntOrNull("Ally_NPCsKey") is int npc) present[npc] = id;
+        }
+        if (present.Count < 2) return false;
         var audio = ClientTables.Table("NPCTextAudio");
-        if (npcs.First("Id", HeistStock.Adiyah) is not { } driver
-            || ClientTables.Table("HeistNPCs").Row(rogue)?.IntOrNull("Ally_NPCsKey") is not int ally) return null;
+        List<(ushort Row, uint[] Ids, int Weight)> scenes = [];
         foreach (var row in ClientTables.Table("NPCConversations"))
         {
-            if (row.Text("Id")?.EndsWith("AdiyahExit2", StringComparison.Ordinal) != true) continue;
-            var speakers = row.Ints("NPCTextAudioKeys").SelectMany(key => audio[key].Ints("NPCs")).Distinct();
-            if (speakers.SequenceEqual([driver.Index, ally])) return checked((ushort)row.Index);
+            if (row.IntOrNull("DialogueEvent") != dialogueEvent) continue;
+            int[] speakers = [.. row.Ints("NPCTextAudioKeys").SelectMany(key => audio[key].Ints("NPCs")).Distinct()];
+            if (speakers.Length > 0 && speakers.All(present.ContainsKey) && row.IntOrNull("__col4") is > 0 and int weight)
+                scenes.Add((checked((ushort)row.Index), [.. speakers.Select(s => present[s])], weight));
         }
-        return null;
+        int roll = scenes.Count == 0 ? 0 : AreaRng(p).Next(scenes.Sum(s => s.Weight));
+        foreach (var (row, ids, weight) in scenes)
+        {
+            if ((roll -= weight) >= 0) continue;
+            await PlayerOf(p).Send(InstanceNpcs.Conversation(0, ids, row, trailing: 2, orderKey: 0xfffffffe),
+                $"0x01c8 Heist conversation {row} (event {dialogueEvent})");
+            return true;
+        }
+        return false;
     }
 
     static async Task ExitConversation(Player p, HeistContractPlan plan)
     {
         uint driver = HeistWingGuards.DriverId(p);
-        if (driver == 0) return;
-        foreach (byte hired in plan.Wing.Crew)
-        {
-            uint id = HeistWingGuards.CompanionId(p, plan, hired);
-            if (id == 0 || !p.Area.Monsters.TryGetValue(id, out var ally) || ally.Dead
-                || ally.Variety?.Row != ClientTables.Table("HeistNPCs")[hired].Int("MonsterVarietiesKey")
-                || ExitRow(hired) is not ushort conversation) continue;
-            await PlayerOf(p).Send(InstanceNpcs.Conversation(0, [driver, id], conversation, trailing: 2, orderKey: 0xfffffffe),
-                "0x01c8 Heist exit conversation");
-            return;
-        }
+        if (driver != 0) await PlayScene(p, plan, ExitScene, driver);
     }
 }
