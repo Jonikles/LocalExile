@@ -373,7 +373,9 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
     // the assigned rogue's per-wing allowance on completion, never on a request.
     readonly record struct Lock(int Type, int Job, int TimeMs, byte? Specialist = null, string? Charge = null);
 
-    static Lock? ChestLock(Player p, HeistContractPlan plan, Display display, int alarm)
+    // With lastShown, after lockdown: the override a chest showed before the allowances ran out (Niles' is
+    // offered last), else its lock from before lockdown.
+    static Lock? ChestLock(Player p, HeistContractPlan plan, Display display, int alarm, bool lastShown = false)
     {
         if (display.Kind == 0) return null;
         if (alarm == 2)
@@ -386,12 +388,14 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                 {
                     string key = $"Heist.override.{plan.WingIndex}.{rogue}.{i}";
                     // Estimated: no client or retail source for the 2500 ms override time.
-                    if (!p.Instance.HasState(key)) return new(type, job, 2500, rogue, key);
+                    if (lastShown || !p.Instance.HasState(key)) return new(type, job, 2500, rogue, key);
                 }
                 return null;
             }
-            return Override(3, 9, 1, Stat.HeistContractMechanicalUnlockCount)
-                ?? Override(1, 10, 4, Stat.HeistContractMagicalUnlockCount);
+            var lockdown = lastShown
+                ? Override(1, 10, 4, Stat.HeistContractMagicalUnlockCount) ?? Override(3, 9, 1, Stat.HeistContractMechanicalUnlockCount)
+                : Override(3, 9, 1, Stat.HeistContractMechanicalUnlockCount) ?? Override(1, 10, 4, Stat.HeistContractMagicalUnlockCount);
+            if (lockdown is not null || !lastShown) return lockdown;
         }
         var states = display.Machine;
         if (!states.TryGet("heist_locked", out int locked) || locked != 2
@@ -406,9 +410,13 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
         var job = opened ? null : ChestLock(p, plan, display, alarm);
         var machine = display.Machine.Set("heist_alert", alarm).Set("perception_hidden", 0)
             .Set("door_opened", 1).Set("opened", opened ? 1 : 0).Set("pickable", job.HasValue ? 1 : 0);
-        return job is { } work
+        // HeistChestBase.ot: heist_alert 2 alone gives the lockdown look (the guard rig). On lock types 9 and 10,
+        // heist_locked 1 plays niles_explode and 0 plays tibbs_explode or the rig's end, so a chest nobody may
+        // open after lockdown keeps the lock it showed last.
+        var shown = job ?? (!opened && alarm == 2 ? ChestLock(p, plan, display, alarm, lastShown: true) : null);
+        return shown is { } work
             ? machine.Set("heist_lock_type", work.Type).Set("heist_pick_time", work.TimeMs).Set("heist_locked", 2)
-            : machine.Set("heist_locked", alarm == 2 && !opened ? 1 : 0);
+            : machine.Set("heist_locked", 0);
     }
 
     static async Task UpdateCase(Player player, HeistContractPlan plan, Case box, int alarm, bool opened)
