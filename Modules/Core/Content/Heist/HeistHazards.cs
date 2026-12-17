@@ -312,12 +312,13 @@ static partial class HeistHazards
         GameEvents.ObjectUse.Add(module.Manifest.Id, (p, use, at) => Use(p, use.TargetId, at, missions));
         GameEvents.Packet(InstanceHeist.BeginJobId).Add(module.Manifest.Id, (p, bytes) =>
             InstanceHeist.TryReadBeginJob(bytes, out uint target)
-                ? Use(p, target, AreaTime(p), missions) : Task.FromResult(false));
+                ? Use(p, target, AreaTime(p), missions, jobRequest: true) : Task.FromResult(false));
         GameEvents.AreaTick.Add(module.Manifest.Id, start => HeistTables.IsMissionArea(start.Layout.Id, start.Layout.Hash)
             ? (p, dt) => Tick(p, missions) : null);
     }
 
-    static async Task<bool> Use(Player p, uint id, double at, HeistMissionController missions)
+    // A job order (jobRequest) leaves the player where it stands: only the rogue walks.
+    static async Task<bool> Use(Player p, uint id, double at, HeistMissionController missions, bool jobRequest = false)
     {
         var instance = p.Instance;
         if (HeistTrip.WingAt(p) is not { } plan) return false;
@@ -331,8 +332,13 @@ static partial class HeistHazards
         var group = site.Group;
         bool Live() => p.Instance == instance && p.PlayerLife > 0 && !p.LeavingArea && !p.Closed && group.Active(instance, wing.Alarm);
         bool Current() => Live() && HeistTrip.WingAt(p)?.WingIndex == plan.WingIndex;
-        if (site.Shape.Control is not { } panel || !Current()
-            || !await WorldOf(p).WalkUpTo(site.Tile.X, site.Tile.Y, 9, at) || !Current()) return true;
+        if (site.Shape.Control is not { } panel) return true;
+        if (!Current() || jobRequest && panel.Job < 0)
+        {
+            if (jobRequest) HeistJobs.Refuse(id, panel.Job < 0 ? "hazard has no job" : "hazard already disabled");
+            return true;
+        }
+        if (!jobRequest && (!await WorldOf(p).WalkUpTo(site.Tile.X, site.Tile.Y, 9, at) || !Current())) return true;
         if (panel.Job < 0) await Complete(p);
         else await HeistJobs.Begin(p, plan, panel.Job, id, site.Tile.X, site.Tile.Y, panel.Milliseconds, wing.Alarm, Complete,
             states: site.Shape.States);

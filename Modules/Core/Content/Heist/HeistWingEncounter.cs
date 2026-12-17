@@ -475,7 +475,12 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
         if (!state.Shown) await Activate(p, plan);
         if (!state.Cases.TryGetValue(id, out var box)) return false;
         var instance = p.Instance;
-        if (p.Closed || p.LeavingArea || p.PlayerLife == 0 || instance.HasState(box.Key)) return true;
+        if (p.Closed || p.LeavingArea || p.PlayerLife == 0) return true;
+        if (instance.HasState(box.Key))
+        {
+            if (jobRequest) HeistJobs.Refuse(id, "chest already open");
+            return true;
+        }
         if (box.Target is not null && !HeistTrip.IsOwner(p))
         {
             await PlayerOf(p).Tell("Only the Heist leader can take the target.");
@@ -485,8 +490,13 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
         int Alarm() => mission.LockdownFinished || HeistExtraction.Taken(p, plan) ? 2 : mission.LockdownActive ? 1 : 0;
         bool Live() => instance == p.Instance && !p.Closed && !p.LeavingArea && p.PlayerLife > 0 && !instance.HasState(box.Key);
         bool Current() => Live() && HeistTrip.WingAt(p)?.WingIndex == plan.WingIndex;
-        if (jobRequest && ChestLock(p, plan, box.Display, Alarm()) is null) return true;
-        if (!await WorldOf(p).WalkUpTo(box.X, box.Y, 5, at) || !Current()) return true;
+        if (jobRequest && ChestLock(p, plan, box.Display, Alarm()) is null)
+        {
+            HeistJobs.Refuse(id, "chest has no job");
+            return true;
+        }
+        // A job order leaves the player where it stands: only the rogue walks.
+        if (!jobRequest && !await WorldOf(p).WalkUpTo(box.X, box.Y, 5, at) || !Current()) return true;
         var job = ChestLock(p, plan, box.Display, Alarm());
         if (job is { } work)
             await HeistJobs.Begin(p, plan, work.Job, id, box.X, box.Y, work.TimeMs, mission.LockdownFinished, Complete, work.Specialist);

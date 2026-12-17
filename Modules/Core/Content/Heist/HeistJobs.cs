@@ -268,10 +268,24 @@ static class HeistJobs
 
     static double Rate(double seconds, int pct) => pct >= 0 ? seconds / (1 + pct / 100d) : seconds * (1 - pct / 100d);
 
+    // The client sends a job order (0x027a) for the nearest job target within this many units of the player, plus the
+    // target's size, and does not walk the player there (FUN_1401634f0 case 9).
+    const int OrderReach = 75;
+
+    // A job order the server turns down: the target is open, has no job, or is out of the order's reach.
+    public static void Refuse(uint target, string why) => Console.WriteLine($"[gateway] Heist job order for 0x{target:x} refused: {why}");
+
     public static async Task Begin(Player p, HeistContractPlan plan, int job, uint target, int x, int y, int timeMs,
         bool lockdown, Func<Player, Task> complete, byte? specialist = null, StateMachineData? states = null,
         bool securityDoor = false)
     {
+        var from = p.Walk.Position(AreaTime(p));
+        int reach = OrderReach + p.StationaryInteractionSize(target);
+        if ((long)(from.X - x) * (from.X - x) + (long)(from.Y - y) * (from.Y - y) > (long)reach * reach)
+        {
+            Refuse(target, $"player at ({from.X}, {from.Y}) is more than {reach} from ({x}, {y})");
+            return;
+        }
         int slot = specialist is byte npc ? plan.Wing.Crew.ToList().IndexOf(npc) : HeistCrew.Slot(plan, job);
         if (slot < 0 || (uint)job >= Speed.Length) return;
         byte hired = plan.Wing.Crew[slot];
@@ -301,7 +315,7 @@ static class HeistJobs
                 ally.LastTarget = null;
                 ally.Aggro = false;
                 order.Size = p.StationaryInteractionSize(target);
-                order.Stand = p.Walk.Position(now);
+                order.Stand = Stand(p, p.Walk.Position(now), x, y, order.Size);
                 order.Front = states is null ? Front(p, target, order.Size) : null;
                 if (SkillsFor(p).EffectId(JobSkill(p, ally, job, states).Effect) == DoorSmash)
                     order.RunUp = (order.Front = RunUp(p, ally, target, order) ?? order.Front) is not null;
@@ -309,6 +323,27 @@ static class HeistJobs
             }, $"Heist rogue {hired} takes job {job} at ({x}, {y}) for {seconds:0.###}s");
         }
         finally { if (!sent) orders.TryRemove(id, out _); }
+    }
+
+    // The fallback spot of a rogue that cannot reach the object (Approach) and a ram's side of the door (RunUp):
+    // where the player stands after a click, which walked the player up to the object. A job order from afar leaves
+    // the player there, so the spot is the last floor cell on the line from the player towards the object, stopping
+    // in walk-up range of it or at the first wall or blocker on the way.
+    static (int X, int Y) Stand(Player p, (int X, int Y) from, int x, int y, int size)
+    {
+        int dx = Math.Abs(x - from.X), dy = -Math.Abs(y - from.Y), sx = from.X < x ? 1 : -1, sy = from.Y < y ? 1 : -1;
+        int err = dx + dy;
+        var at = from;
+        while (!PlayerWalk.InWalkUpRange(at, (x, y), size))
+        {
+            var next = at;
+            int e2 = 2 * err;
+            if (e2 >= dy) { err += dy; next.X += sx; }
+            if (e2 <= dx) { err += dx; next.Y += sy; }
+            if (!p.Walk.Floor(next.X, next.Y)) break;
+            at = next;
+        }
+        return at;
     }
 
     // The rogue walks up to the job's object and the timer starts on arrival,
