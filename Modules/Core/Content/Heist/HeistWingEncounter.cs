@@ -427,12 +427,13 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
         if (machine >= 0)
         {
             var states = ChestStates(player, plan, box.Display, alarm, opened);
+            if (!opened) states = HeistJobs.Mark(player.Instance, box.Id, states);
             // HeistChestBase.ot: on type 9 heist_locked 0 plays tibbs_explode and hides the chest; on type 10,
             // 1 plays niles_explode a second later and 0 then ends the rig.
             if (opened && overrideType is { } type)
                 states = states.Set("heist_lock_type", type).Set("heist_locked", type == 10 ? 1 : 0);
             await SendWorldRecord(player, box.Id, InstanceEntities.StateMachineUpdate(box.Id, (byte)machine, states),
-                $"Heist case {box.Key} alert {alarm} opened {opened} override {overrideType}");
+                $"Heist case {box.Key} alert {alarm} opened {opened} override {overrideType}: {HeistJobs.Marks(states)}");
             if (opened && overrideType == 10)
             {
                 var area = player.Area;
@@ -499,7 +500,8 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
         if (!jobRequest && !await WorldOf(p).WalkUpTo(box.X, box.Y, 5, at) || !Current()) return true;
         var job = ChestLock(p, plan, box.Display, Alarm());
         if (job is { } work)
-            await HeistJobs.Begin(p, plan, work.Job, id, box.X, box.Y, work.TimeMs, mission.LockdownFinished, Complete, work.Specialist);
+            await HeistJobs.Begin(p, plan, work.Job, id, box.X, box.Y, work.TimeMs, mission.LockdownFinished, Complete, work.Specialist,
+                mark: q => instance.HasState(box.Key) ? Task.CompletedTask : UpdateCase(q, plan, box, Alarm(), false));
         else if (!jobRequest) await Complete(p);
         return true;
 

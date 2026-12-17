@@ -86,6 +86,8 @@ static class HeistJobs
         // A chest's opening side: the cell before it that the rogue works from.
         public (int X, int Y)? Front;
         public double Retry = double.PositiveInfinity;
+        // Resends the target's states (Mark) when the order starts and when it ends.
+        public Func<Player, Task>? Mark;
     }
 
     // Walk retry pacing for a rogue on its way to a job (Estimated, our own
@@ -275,9 +277,26 @@ static class HeistJobs
     // A job order the server turns down: the target is open, has no job, or is out of the order's reach.
     public static void Refuse(uint target, string why) => Console.WriteLine($"[gateway] Heist job order for 0x{target:x} refused: {why}");
 
+    // Retail marks a target while a rogue has its order (0x141af5040): being_opened 1 and heist_locked 1, so the
+    // client drops its "Begin ..." label (shown only on heist_locked 2 or 3), and puts heist_locked back to 2 when
+    // the job stops (0x141af58a0). Set skips a state the target's script does not declare (doors and hazard panels
+    // have no being_opened). HeistChestBase.ot plays niles_explode on heist_locked 1 of lock type 10, so that chest
+    // keeps heist_locked 2 and gets only being_opened.
+    public static StateMachineData Mark(InstanceState instance, uint target, StateMachineData machine)
+    {
+        if (!machine.TryGet("heist_locked", out int locked) || locked != 2
+            || !Orders.TryGetValue(instance, out var orders) || !orders.Values.Any(o => o.Target == target)) return machine;
+        machine = machine.Set("being_opened", 1);
+        return machine.TryGet("heist_lock_type", out int type) && type == 10 ? machine : machine.Set("heist_locked", 1);
+    }
+
+    public static string Marks(StateMachineData machine) =>
+        $"heist_locked {(machine.TryGet("heist_locked", out int locked) ? locked : -1)}"
+        + $" being_opened {(machine.TryGet("being_opened", out int busy) ? busy.ToString() : "-")}";
+
     public static async Task Begin(Player p, HeistContractPlan plan, int job, uint target, int x, int y, int timeMs,
         bool lockdown, Func<Player, Task> complete, byte? specialist = null, StateMachineData? states = null,
-        bool securityDoor = false)
+        bool securityDoor = false, Func<Player, Task>? mark = null)
     {
         var from = p.Walk.Position(AreaTime(p));
         int reach = OrderReach + p.StationaryInteractionSize(target);
@@ -299,7 +318,7 @@ static class HeistJobs
             + Math.Max(0, HeistCrew.Bonus(p, plan, HeistProgress.JobLevelStatFor((byte)job), hired));
         double seconds = Seconds(job, tier, timeMs, lockdown, key => HeistCrew.Bonus(p, plan, key, hired), securityDoor);
         int avoid = HeistCrew.Bonus(p, plan, Stat.HeistInterruptionResistancePct, hired);
-        var order = new Order(p, plan, hired, job, tier, target, states, x, y, new Work(seconds, avoid, AreaRng(p)), complete);
+        var order = new Order(p, plan, hired, job, tier, target, states, x, y, new Work(seconds, avoid, AreaRng(p)), complete) { Mark = mark };
         if (!orders.TryAdd(id, order))
         {
             await Say(p, plan, hired, id, BusyLine);
@@ -323,6 +342,7 @@ static class HeistJobs
             }, $"Heist rogue {hired} takes job {job} at ({x}, {y}) for {seconds:0.###}s");
         }
         finally { if (!sent) orders.TryRemove(id, out _); }
+        if (sent && mark is not null) await mark(p);
     }
 
     // The fallback spot of a rogue that cannot reach the object (Approach) and a ram's side of the door (RunUp):
@@ -520,6 +540,7 @@ static class HeistJobs
                 {
                     if (order.FreedDoorway) await HeistBarriers.RestoreDoorway(runner, order.Target);
                     if (order.Job == 4) await HeistBarriers.Working(runner, order.Target, false);
+                    if (order.Mark is { } unmark && runner.Area.Objects.Has(order.Target)) await unmark(runner);
                 }
                 continue;
             }
@@ -573,6 +594,8 @@ static class HeistJobs
             if (order.Bar) await SendWorldRecord(runner, id, InstanceProtocol.ActionEnded(id), $"Heist rogue 0x{id:x} ends job {order.Job}");
             if (order.Watch) await JobState(runner, id, ally, -1, -1);
             if (live) await order.Complete(p);
+            // A target the job did not open goes back to heist_locked 2 (Mark).
+            if (order.Mark is { } restore && runner.Area.Objects.Has(order.Target)) await restore(runner);
             if (order.FreedDoorway) await HeistBarriers.RestoreDoorway(runner, order.Target);
             // No client text exists for a rogue that cannot reach its job
             // (Estimated wording).

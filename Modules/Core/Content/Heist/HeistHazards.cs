@@ -264,6 +264,14 @@ static partial class HeistHazards
         SendWorldRecord(p, site.Id, InstanceEntities.StateMachineUpdate(site.Id,
             (byte)Array.IndexOf(site.Shape.Parts, "StateMachine"), machine), note);
 
+    // An active hazard panel's states while a rogue has its order and after (HeistJobs.Mark).
+    static Task Mark(Player p, Wing wing, Site site)
+    {
+        if (site.Shape.States.SharedStates.Count == 0 || !site.Group.Active(p.Instance, wing.Alarm)) return Task.CompletedTask;
+        var machine = HeistJobs.Mark(p.Instance, site.Id, Machine(site, wing.Alarm, true, p.Instance.HasState(site.Group.Key)));
+        return Change(p, site, machine, $"Heist hazard {site.Name} job mark: {HeistJobs.Marks(machine)}");
+    }
+
     static async Task Refresh(Player p, Wing wing, Group group)
     {
         bool active = group.Active(p.Instance, wing.Alarm), cleared = p.Instance.HasState(group.Key);
@@ -280,7 +288,7 @@ static partial class HeistHazards
             if (site.Shape.Parts.Contains("Actor"))
                 await SendWorldRecord(p, site.Id, InstanceProtocol.SetStance(site.Id, active ? (byte)1 : (byte)0), null);
             if (site.Shape.States.SharedStates.Count != 0)
-                await Change(p, site, Machine(site, wing.Alarm, active, cleared),
+                await Change(p, site, HeistJobs.Mark(p.Instance, site.Id, Machine(site, wing.Alarm, active, cleared)),
                     site.Shape.Control is null ? null : $"Heist hazard {site.Name} at ({site.Tile.X}, {site.Tile.Y}) active={active}");
         }
         await Effects(p, group, active, cleared);
@@ -341,7 +349,7 @@ static partial class HeistHazards
         if (!jobRequest && (!await WorldOf(p).WalkUpTo(site.Tile.X, site.Tile.Y, 9, at) || !Current())) return true;
         if (panel.Job < 0) await Complete(p);
         else await HeistJobs.Begin(p, plan, panel.Job, id, site.Tile.X, site.Tile.Y, panel.Milliseconds, wing.Alarm, Complete,
-            states: site.Shape.States);
+            states: site.Shape.States, mark: q => Mark(q, wing, site));
         return true;
 
         async Task Complete(Player player)
