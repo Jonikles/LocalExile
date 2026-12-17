@@ -49,7 +49,10 @@ readonly record struct HeistFees(int Travel, int Hiring, int Ring, int Total)
             {
                 byte rogue = wing.Crew[i];
                 var job = wing.Jobs[i];
-                // Kurai has no equipment inventory or hiring fee, but still
+                // The blueprint window (0x1404b0fd0) bills only rogue rows below 9:
+                // Adiyah and Kurai cost nothing on a blueprint.
+                if (blueprint && rogue >= InstanceHeist.RogueCount) continue;
+                // On a contract Kurai has no equipment inventory or hiring fee, but still
                 // travels. Adiyah's own contracts waive travel via the stat below.
                 if (hired.Add(rogue)) travel += Charge(each, equipped(rogue, Stat.HeistContractTravelCostPlusPct));
                 var npc = ClientTables.Table("HeistNPCs")[rogue];
