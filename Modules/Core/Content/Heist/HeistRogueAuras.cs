@@ -78,8 +78,10 @@ static partial class HeistWingGuards
 
     static void SupportRogue(Player player, uint id, Support support, int? wing)
     {
-        if (!player.Area.Monsters.TryGetValue(id, out var ally) || ally.Dead) return;
         double now = AreaTime(player);
+        // Expire Combat-Ready before the body check, so it still ends once Huck is dead or gone.
+        if (support.BuffedUntil > 0 && now >= support.BuffedUntil) EndCombatReady(player, support);
+        if (!player.Area.Monsters.TryGetValue(id, out var ally) || ally.Dead) return;
         if (support.Aura is { Allies: { } allies }) SyncAllyNpcAura(player, id, ally, allies, now);
         else if (support.Aura is { } aura) SyncAllyNpcPride(player, id, ally, aura.Radius, aura.Min, aura.Max, now);
 
@@ -87,7 +89,6 @@ static partial class HeistWingGuards
         // and the buff lands at the end of its cast time. Keep the cooldown on
         // the actor so a module reload cannot grant a free cast.
         if (support.Huck is not { } ready) return;
-        if (support.BuffedUntil > 0 && now >= support.BuffedUntil) EndCombatReady(player, support);
         if (support.CastAt > 0)
         {
             if (now < support.CastAt) return;
