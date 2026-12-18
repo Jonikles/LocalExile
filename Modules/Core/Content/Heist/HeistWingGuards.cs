@@ -28,6 +28,7 @@ static partial class HeistWingGuards
     public static void Register(IModuleContext module)
     {
         module.Lifetime.Own(MonsterKitHooks.AddEffectFilter(AllowEffect));
+        module.Lifetime.Own(MonsterModEffects.HandOverMore([Stat.HeistMonsterLifePlusPctFinalFromSextant], []));
         GameEvents.MapOpening.Add(module.Manifest.Id, PrepareSoldier);
         GameEvents.AreaTick.Add(module.Manifest.Id, SoldierTick);
         GameEvents.Experience.Add(module.Manifest.Id, gain =>
@@ -197,6 +198,9 @@ static partial class HeistWingGuards
                 Add(Stat.AttackSpeedPlusPct, Bonus(Stat.HeistReinforcementsAttackSpeedPlusPct));
                 Add(Stat.BaseCastSpeedPlusPct, Bonus(Stat.HeistReinforcementsCastSpeedPlusPct));
             }
+            // The "Chest rewards duplicated" contract implicit (and a sextant's map stat) give 100% more life.
+            Add(Stat.HeistMonsterLifePlusPctFinalFromSextant, Bonus(Stat.HeistMonsterLifePlusPctFinalFromSextant)
+                + Bonus(Stat.MapHeistMonsterLifePlusPctFinalFromSextant));
             if (side)
             {
                 Add(Stat.DamagePlusPct, Bonus(Stat.HeistContractSideAreaMonstersDamagePlusPct));
@@ -218,6 +222,7 @@ static partial class HeistWingGuards
             if (lockdown)
             {
                 var points = Spawners(room).ToList();
+                if (points.Count == 0) points.AddRange(HeistHazards.Portals(player, room));
                 if (points.Count == 0)
                 {
                     if (side || HeistTrip.Door(player, plan, i) is not { } door) continue;
@@ -401,6 +406,7 @@ static partial class HeistWingGuards
                 "MPWHeistLockpickerDaggerToss" or "MPWHeistLockpickerDaggerTossFan"
                 or "MPSHeistNilesSpellProjectile" or "GSHeistNilesPulse" or "HeistHuckMelee"
                 or "HeistTibbsMelee1" or "HeistTibbsMelee2" or "HeistTibbsMelee3" or "HeistTibbsMelee4" or "GAHeistTibbsSlam"
+                or "GAHeistTibbsChargeStun"
                 or "HeistNenetMeleeArrow" or "HeistNenetMeleeArrowFan" or "HeistVinderiMelee"
                 or "HeistTullinaMelee" or "Melee2HeistTullina"
                 or "MPSHeistGiannaSpellProjectile" or "MPSHeistGiannaSpellProjectile2" or "MMSHeistIslaMortar"
@@ -429,7 +435,7 @@ static partial class HeistWingGuards
         Dictionary<uint, int> gear = plan.Wing.Crew.Contains(hired)
             ? HeistCrew.Combat(player, plan, escaping: false, hired) : [];
         var kit = CombatKit(player, type, level, gear);
-        // Kurai's finale, the job actions, Huck's warcry and Vinderi's triggered explosion are Actor skills, never
+        // Kurai's finale, the job actions, Huck's warcry, Niles' conversion and Vinderi's triggered explosion are Actor skills, never
         // selectable attacks. The job actions are the client's HeistLockPick channel (it times and draws the job bar
         // and takes the 2 s hit setback) and the ram through a strength door (HeistJobs.IsJobSkill).
         var skills = SkillsFor(player);
@@ -445,7 +451,7 @@ static partial class HeistWingGuards
         }
         if (plan.Quest?.Index == 33 && hired == 10 && type.Row == 8776) Grant(HeistQuest.KuraiExecute);
         foreach (int effect in type.GrantedEffects ?? [])
-            if (HeistJobs.IsJobSkill(effect) || IsHuckCry(player, effect)) Grant(effect);
+            if (HeistJobs.IsJobSkill(effect) || IsHuckCry(player, effect) || IsConversion(player, effect)) Grant(effect);
         // Vinderi's swing sets off his triggered explosion where it lands: the
         // client draws it only as that granted skill's triggered action.
         int explosion = skills.EffectRow("GAHeistVinderiTriggeredExplosion");
@@ -918,6 +924,12 @@ static partial class HeistWingGuards
             await SetMonsterStateAsync(player, id, m, SupportsBotBuff(guard.Type)
                 ? [("heist_alert", 1), ("fight", 2), ("patrolling", 0), ("bot_buff", 2), ("alert_visuals", Caster(guard.Type.Row) ? 1 : 0)]
                 : [("heist_alert", 1), ("fight", 2), ("patrolling", 0), ("alert_visuals", Caster(guard.Type.Row) ? 1 : 0)]);
+            if (!Relaxes(guard.Type) || instance != player.Instance || player.LeavingArea || player.Closed) continue;
+            // A guard still in its ChangeToStance1 clip ends it in the alert set.
+            if (duty.Poses.TryGetValue(id, out var pose)) duty.Poses[id] = pose with { Stance = AlertStance };
+            else if (StanceOf(player, id) == RelaxedStance)
+                await Shift(player, duty, id, m, "ChangeToStance3", AlertStance);
+            else await Pose(player, id, AlertStance);
         }
         duty.Alerted = duty.Posted;
     }
@@ -944,6 +956,11 @@ static partial class HeistWingGuards
                 int next = active ? 2 : 0;
                 if (fight != next)
                     await SetMonsterStateAsync(player, id, m, [("fight", next), ("alert_visuals", active && Caster(row) ? 1 : 0)]);
+                if (active && StanceOf(player, id) == RelaxedStance && !duty.Poses.ContainsKey(id))
+                {
+                    if (instance != player.Instance || player.LeavingArea || player.Closed) return;
+                    await Shift(player, duty, id, m, "ChangeToStance1", CombatStance);
+                }
             }
             if (row is not (8832 or 8834 or 8935 or 8951)) continue;
             if (instance != player.Instance || player.LeavingArea || player.Closed) return;
@@ -957,6 +974,115 @@ static partial class HeistWingGuards
                 await SetMonsterStateAsync(player, id, m, "beaming", effect == 8192 ? 1 : 0);
             else if (row == 8951)
                 await SetMonsterStateAsync(player, id, m, "ping_epk", effect is 9703 or 9705 or 9707 ? 1 : 0);
+        }
+    }
+
+    // Heist guard .act files: stance1 the fighting set, stance2 "Relaxed" (guarding idle and walk), stance3 "Alert"
+    // (jog). MonsterVarieties.Stance opens them in stance2. The Actor byte is zero based.
+    const byte CombatStance = 0, RelaxedStance = 1, AlertStance = 2;
+
+    static bool Relaxes(MonsterCatalog.Variety type) =>
+        ClientTables.Table("MonsterVarieties")[type.Row].Text("Stance") == "stance2";
+
+    static byte StanceOf(Player p, uint id) =>
+        p.Instance.World.MonsterOrigins.TryGetValue(id, out var origin) ? origin.Object.ActorStance : CombatStance;
+
+    // Update the shared create as well as the current viewers' stance.
+    static Task Pose(Player p, uint id, byte stance)
+    {
+        var origins = p.Instance.World.MonsterOrigins;
+        if (!origins.TryGetValue(id, out var origin) || origin.Object.ActorStance == stance) return Task.CompletedTask;
+        origins[id] = origin with { Object = origin.Object with { ActorStance = stance } };
+        return SendWorldRecord(p, id, InstanceProtocol.SetStance(id, stance, InstanceProtocol.WorldOrderKey(id), 0xa001),
+            $"Heist guard 0x{id:x} stance {stance + 1}");
+    }
+
+    // Play a relaxed guard's transition clip, and switch its set when the clip ends: a stance update in the
+    // action's frame would cut the clip. A guard already mid-action switches at once.
+    // The stance2 set's ChangeToStance1 and ChangeToStance3 play alert_transition_01, the clip of the variety's root
+    // ChangeToStance2 pool (.act), so its extracted length times the switch; 1 s only without that pool.
+    static Task Shift(Player p, Duty duty, uint id, SpawnedMonster m, string action, byte stance)
+    {
+        double now = AreaTime(p);
+        var catalog = SkillsFor(p);
+        if (catalog.ActionSkillId(action) is not { } skill || m.Asleep || m.BusyUntil > now || m.Variety is not { } type)
+            return Pose(p, id, stance);
+        double seconds = (catalog.MonsterContact(type.Id, "ChangeToStance2", 0) is { } clip
+            && clip.Animation.StartsWith("alert_transition", StringComparison.Ordinal) ? clip.LengthMs : 1000) / 1000d;
+        var at = m.Walk.Position(now);
+        m.Walk.Teleport(at.X, at.Y, now);
+        m.ActionGeneration++;
+        m.BusyUntil = now + seconds;
+        duty.Poses[id] = (stance, now + seconds);
+        return SendWorldRecord(p, id, InstanceProtocol.ActionStartedNow(id, at.X, at.Y, at.X, at.Y, skill, m.NextSequence(), 0x0800, id),
+            $"Heist guard 0x{id:x} {action}");
+    }
+
+    static readonly string[] WalkEmergeEffects = ["WalkEmergeHeistGuard", "WalkEmergeHeistThug", "WalkEmergeHeistScience",
+        "WalkEmergeHeistScienceRat", "WalkEmergeHeistRobotElevator", "WalkEmergeHeistRobotSkitterbot",
+        "WalkEmergeHeistFriedrichSlave"];
+
+    // Where a reinforcement appears: on a portal spawner, or on the first open floor cell in front of a door, tower
+    // or vent, on the line from it to the alarm point.
+    static (int X, int Y) EmergeStart(Player p, HeistHazards.ExitSpot exit, (int X, int Y) alarm)
+    {
+        foreach (var cell in ClientPathfinder.Line((exit.X, exit.Y), alarm))
+            if (p.Layout.WalkableFor(cell.X, cell.Y, 1) && !p.Barrier.Contains(cell)) return cell;
+        return alarm;
+    }
+
+    // A reinforcement opens its exit and walks out of it: the variety's WalkEmergeHeist* skill (walk_emerge_distance,
+    // cast time) on the WalkEmerge action, as Betrayal's walk-out. Out of a door it walks toward its alarm point; off a
+    // portal, or a tower or vent standing on the alarm point itself, toward the room's centre. A variety without the skill (drones, skeletons) just appears.
+    static async Task Emerge(Player p, HeistContractPlan plan, uint id, int room, HeistHazards.ExitSpot exit,
+        (int X, int Y) alarm, ISet<HeistHazards.ExitSpot> wave)
+    {
+        await HeistHazards.OpenExit(p, plan, exit, wave);
+        if (!p.Area.Monsters.TryGetValue(id, out var m) || m.Dead) return;
+        var catalog = SkillsFor(p);
+        var effects = WalkEmergeEffects.Select(catalog.EffectRow).Where(row => row > 0).ToHashSet();
+        if (m.Variety?.GrantedEffects?.FirstOrDefault(effects.Contains) is not (> 0 and var effect)
+            || catalog.ActionSkillId("WalkEmerge") is not { } skill) return;
+        double now = AreaTime(p);
+        var from = m.Walk.Position(now);
+        var toward = alarm;
+        if (exit.Portal || Math.Abs(exit.X - alarm.X) + Math.Abs(exit.Y - alarm.Y) <= 6)
+        {
+            var rooms = HeistTrip.Rooms(p, plan);
+            if (room < 0 || room >= rooms.Count) return;
+            var r = rooms[room];
+            toward = ((r.X * 2 + r.Width) * 23 / 2, (r.Y * 2 + r.Height) * 23 / 2);
+        }
+        double cells = catalog.EffectStats(effect, plan.AreaLevel).FirstOrDefault(s => s.Item1 == Stat.WalkEmergeDistance).Item2
+            / WorldUnits.PerCell;
+        double length = Math.Sqrt(Math.Pow(toward.X - from.X, 2) + Math.Pow(toward.Y - from.Y, 2));
+        if (length < 1 || cells <= 0) return;
+        var aim = (from.X + (int)Math.Round((toward.X - from.X) * Math.Min(1, cells / length)),
+            from.Y + (int)Math.Round((toward.Y - from.Y) * Math.Min(1, cells / length)));
+        var to = from;
+        foreach (var cell in ClientPathfinder.Line(from, aim))
+        {
+            if (cell == from) continue;
+            if (!m.Walk.Floor(cell.X, cell.Y) || p.Barrier.Contains(cell)) break;
+            to = cell;
+        }
+        double seconds = catalog.CastTimeMs(effect) / 1000d;
+        now = AreaTime(p);
+        m.ActionGeneration++;
+        m.BusyUntil = now + seconds;
+        if (to != from) m.Walk.Slide(to.X, to.Y, seconds, now);
+        await SendWorldRecord(p, id, InstanceProtocol.ActionStartedNow(id, from.X, from.Y, to.X, to.Y, skill, m.NextSequence(),
+            0x0800, id), $"Heist guard 0x{id:x} out of {exit.Name} at ({exit.X}, {exit.Y}): created ({from.X}, {from.Y}), "
+            + $"WalkEmerge -> ({to.X}, {to.Y}) in {seconds:0.###} s");
+    }
+
+    static async Task SettlePoses(Player p, Duty duty)
+    {
+        double now = AreaTime(p);
+        foreach (var (id, pose) in duty.Poses)
+        {
+            if (pose.At > now || !duty.Poses.TryRemove(id, out _)) continue;
+            if (p.Area.Monsters.TryGetValue(id, out var m) && !m.Dead) await Pose(p, id, pose.Stance);
         }
     }
 
@@ -992,6 +1118,8 @@ static partial class HeistWingGuards
         public double Remaining, Walk, Refresh, NextVisual;
         public bool Reverse, Recovered, Posted, Alerted, Fighting;
         public Support[]? Crew;
+        // The stance a guard takes when its transition clip ends, by guard id (see Shift).
+        public readonly ConcurrentDictionary<uint, (byte Stance, double At)> Poses = new();
         // The rogues' hit observers, by rogue id (see Observe).
         public readonly ConcurrentDictionary<uint, Observed> Observers = new();
     }
@@ -1112,6 +1240,11 @@ static partial class HeistWingGuards
     static async Task Step(Player player, HeistContractPlan plan, Duty duty, double dt)
     {
         var instance = player.Instance;
+        if (!duty.Poses.IsEmpty)
+        {
+            await SettlePoses(player, duty);
+            if (player.Closed || player.LeavingArea || instance != player.Instance) return;
+        }
         if ((duty.NextVisual -= dt) <= 0)
         {
             duty.NextVisual = .1;
@@ -1127,6 +1260,8 @@ static partial class HeistWingGuards
             await March(player, duty);
             return;
         }
+        await HeistHazards.ShutExits(player, plan);
+        if (player.Closed || player.LeavingArea || instance != player.Instance) return;
         if (duty.Next >= waves.Length || (duty.Remaining -= dt) > 0) return;
         // Estimated stagger. Queue one room at a time from the target back
         // towards the exit, never another full alarm wave on host handoff.
@@ -1146,6 +1281,7 @@ static partial class HeistWingGuards
     {
         var instance = player.Instance;
         bool Current() => !player.Closed && !player.LeavingArea && ReferenceEquals(instance, player.Instance);
+        var wave = new HashSet<HeistHazards.ExitSpot>();
         // Only mark a slot on actual admission, under the same world gate that
         // checks current. Kills stay dead and a new host can finish a partial wave.
         async Task Admit(Guard guard)
@@ -1156,15 +1292,23 @@ static partial class HeistWingGuards
                 Recover(instance, duty, guard);
                 return;
             }
-            var (x, y) = player.Layout.Validated((guard.X, guard.Y));
-            if (Math.Abs(x - guard.X) > 20 || Math.Abs(y - guard.Y) > 20) return;
-            await SpawnEncounterMonster(player, Initial(guard, reinforcement), plan.AreaLevel, guard.Rarity, x, y,
+            // A reinforcement appears at the exit beside its alarm point, then walks out of it.
+            var exit = reinforcement ? HeistHazards.NearestExit(player, plan, guard.X, guard.Y) : null;
+            var start = exit is null ? (guard.X, guard.Y) : EmergeStart(player, exit, (guard.X, guard.Y));
+            var (x, y) = player.Layout.Validated(start);
+            if (Math.Abs(x - start.Item1) > 20 || Math.Abs(y - start.Item2) > 20) return;
+            uint spawned = await SpawnEncounterMonster(player, Initial(guard, reinforcement), plan.AreaLevel, guard.Rarity, x, y,
                 guard.Mods, Available, id =>
                 {
                     instance.SetState(guard.Slot);
                     instance.ContentState[guard.Slot + ".id"] = id.ToString();
                     duty.Roster.TryAdd(id, guard with { X = x, Y = y });
                 }, guard.Icon > 0 && !NativeScout(guard) ? [(Stat.MonsterMinimapIcon, guard.Icon)] : null);
+            // Posted guards stand relaxed until the alarm; reinforcements arrive alert.
+            if (spawned != 0 && Relaxes(guard.Type) && Current())
+                await Pose(player, spawned, reinforcement ? AlertStance : RelaxedStance);
+            if (spawned != 0 && exit is not null && Current())
+                await Emerge(player, plan, spawned, guard.Room, exit, (guard.X, guard.Y), wave);
         }
         using (HoldMonstersRemaining(player))
         {
@@ -1180,6 +1324,8 @@ static partial class HeistWingGuards
         bool Current() => !player.Closed && !player.LeavingArea && ReferenceEquals(instance, player.Instance);
         if (!Current()) return;
         var duty = Watch(player, plan);
+        await HeistHazards.ShowExits(player, plan);
+        if (!Current()) return;
         if (lockdown)
         {
             foreach (byte hired in duty.Hired)
