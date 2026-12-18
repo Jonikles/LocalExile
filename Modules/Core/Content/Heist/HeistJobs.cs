@@ -83,6 +83,8 @@ static class HeistJobs
         public bool Bar;
         public int Size, Tries;
         public (int X, int Y) Stand;
+        // The rogue's nearest distance yet to the object (cells, the larger axis): a try that starts no closer made no way.
+        public int Best = int.MaxValue;
         // A chest's opening side: the cell before it that the rogue works from.
         public (int X, int Y)? Front;
         public double Retry = double.PositiveInfinity;
@@ -92,7 +94,9 @@ static class HeistJobs
 
     // Walk retry pacing for a rogue on its way to a job (Estimated, our own
     // choice): a new path every half second, a placement beside the player's
-    // spot on the third walk, and the job dropped after the eighth.
+    // spot on the third walk in a row that brought him no closer to the
+    // object, and the job dropped after the eighth. A walk that brings him
+    // closer than ever before starts the count over.
     const double RetrySeconds = 0.5;
     const int PlaceOnTry = 3, MaxTries = 8;
     // Cells beyond the object's reach a rogue may still work it from when no
@@ -378,17 +382,20 @@ static class HeistJobs
     // no cell in its reach, it stands where the player used the object from.
     // A search cut short walks part of the way and the next tick paths again
     // from there. A rogue on a blocked cell is first put on the nearest floor
-    // cell; one beyond the follow's catch-up range (CatchUpRange), or still short
-    // after the third walk, is put once beside the spot the player used the object
-    // from, as the follow puts a far rogue beside the player.
+    // cell. However far off he is (fighting across the room), he walks: a
+    // placement by distance jumped him to the job (the user's check). Only one
+    // whose walks bring him no closer to the object three times in a row (no
+    // way round; walking back and forth does not count) is put once beside the
+    // spot the player used the object from.
     static byte[] Approach(Player p, uint id, SpawnedMonster ally, Order order, double now)
     {
         var from = ally.Walk.Position(now);
         ally.BusyUntil = order.BusyUntil = double.PositiveInfinity;
         order.Retry = now + RetrySeconds;
-        int dx = from.X - order.Stand.X, dy = from.Y - order.Stand.Y;
+        int gap = Math.Max(Math.Abs(from.X - order.X), Math.Abs(from.Y - order.Y));
+        if (gap < order.Best) (order.Best, order.Tries) = (gap, 0);
         var place = HeistWingGuards.Unstick(p, ally, from)
-            ?? (dx * dx + dy * dy > HeistWingGuards.CatchUpRange * HeistWingGuards.CatchUpRange || order.Tries == PlaceOnTry ? HeistWingGuards.RogueStand(p, ally, order.Stand) : null);
+            ?? (order.Tries == PlaceOnTry ? HeistWingGuards.RogueStand(p, ally, order.Stand) : null);
         if (place is { } cell && cell != from) return HeistWingGuards.PlaceRecord(id, ally, cell, now);
         (int X, int Y) to = from;
         double arrives = now;
