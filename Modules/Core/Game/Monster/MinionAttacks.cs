@@ -481,7 +481,7 @@ public static partial class Game
         int thresholdReduction = ActorScale.Saturate((long)effects[Stat.BaseStunThresholdReductionPlusPct]
             + (supported?.Stats.GetValueOrDefault(Stat.BaseStunThresholdReductionPlusPct) ?? 0));
         var stun = new StunHit(stunning, thresholdReduction,
-            effects[Stat.BaseStunDurationPlusPct], Melee: melee, BaseSeconds: baseStunSeconds,
+            ActorScale.Saturate((long)a.StunDurationIncrease + effects[Stat.BaseStunDurationPlusPct]), Melee: melee, BaseSeconds: baseStunSeconds,
             Guaranteed: a.AlwaysStuns || effects[Stat.AlwaysStun] != 0)
         {
             MonsterAttacker = true,
