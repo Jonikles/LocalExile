@@ -368,7 +368,10 @@ public sealed class HeistCacheEncounter
             int doublePct = stats.GetValueOrDefault(Stat.HeistCoinsFromWorldChestsDoublePct);
             if (doublePct > 0 && rng.Next(100) < doublePct) count *= 2;
             int perCache = isCampaign ? 0 : stats.GetValueOrDefault(Stat.MapHeistSmugglersCacheRogueMarkersForEachOpenedSmugglersCachePlusPctFinalFromAtlasPassive);
-            int remaining = (int)Math.Clamp(count * Math.Max(0L, 100L + (long)perCache * opened) / 100, 0, int.MaxValue);
+            // Atlas "increased Stack size of Rogue's Markers found in your Maps" scales the markers like the per-cache stat.
+            int stackPct = isCampaign ? 0 : stats.GetValueOrDefault(Stat.MapRogueMarkersStackSizePlusPct);
+            int remaining = (int)Math.Clamp(count * Math.Max(0L, 100L + (long)perCache * opened) / 100
+                * Math.Max(0L, 100L + stackPct) / 100, 0, int.MaxValue);
             while (remaining > 0)
             {
                 ushort stack = (ushort)Math.Min(remaining, Math.Max(1, (int)coinType.MaxStack));
@@ -387,7 +390,10 @@ public sealed class HeistCacheEncounter
         // A league without item drops (multiplier 0) gets none here either, despite the floor of one below.
         if (contracts.Count > 0 && leagueScale > 0)
         {
-            double contractScale = Math.Max(0, 100 + stats.GetValueOrDefault(Stat.MapHeistContractItemDropChancePlusPct)) / 100.0 * leagueScale;
+            // Atlas "Smuggler's Caches in your Maps have {0}% increased chance to drop Contracts" adds to the general contract stat.
+            long contractPct = stats.GetValueOrDefault(Stat.MapHeistContractItemDropChancePlusPct)
+                + (isCampaign ? 0L : stats.GetValueOrDefault(Stat.MapSmugglersCacheContractDropChancePlusPct));
+            double contractScale = Math.Max(0, 100 + contractPct) / 100.0 * leagueScale;
             double expected = (rng.Next(100) < ContractDoubleChance.Value ? 2.0 : 1.0) * contractScale;
             // No fractional draw at scale 1, so the later rolls keep the same sequence as before the scale existed.
             // The scale only adds: a league or Atlas scale below 1 still leaves the one contract or blueprint every cache drops.
@@ -415,7 +421,7 @@ public sealed class HeistCacheEncounter
                         bpItem = RollHeistItemRarity(bpItem, rolls, rng);
                         if (!isCampaign && RandomRolls.Chance(stats.GetValueOrDefault(
                             Stat.MapBlueprintsDropWithAdditionalSpecialImplicitPctChance), 100, rng))
-                            bpItem = WithBlueprintRewardImplicit(bpItem, catalog.Mods, rng);
+                            bpItem = HeistContractDrops.WithRandomImplicit(bpItem, catalog.Mods, BlueprintRewardImplicits, rng);
                         drops.Add(new(bpItem, bpType));
                         continue;
                     }
@@ -454,10 +460,4 @@ public sealed class HeistCacheEncounter
         "HeistBlueprintRewardAlwaysEnchanted", "HeistBlueprintRewardAlwaysCurrencyScarab",
         "HeistBlueprintRewardAlwaysTrinket",
     ];
-
-    static Item WithBlueprintRewardImplicit(Item item, ModCatalog mods, Random rng)
-    {
-        var pool = BlueprintRewardImplicits.Select(mods.ById).OfType<ModCatalog.Mod>().ToArray();
-        return pool.Length == 0 ? item : item with { Mods = [.. item.Mods, pool[rng.Next(pool.Length)].Roll(ModSection.Implicit, rng)] };
-    }
 }

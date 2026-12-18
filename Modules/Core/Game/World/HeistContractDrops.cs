@@ -1,5 +1,6 @@
 using GameServer.Core;
 using GameServer.Core.Protocol.Instance;
+using GameServer.Core.World;
 
 /// <summary>Regular contracts need a job and an objective before they can be sent or saved.
 /// They deliberately stay out of generic item pools that create a bare base type.</summary>
@@ -10,6 +11,7 @@ public sealed class HeistContractDrops
     readonly Contract[] contracts;
     readonly int level;
     readonly IReadOnlyDictionary<uint, int>? atlas;
+    readonly ModCatalog mods;
 
     public int Count => contracts.Length;
 
@@ -25,6 +27,7 @@ public sealed class HeistContractDrops
     {
         this.level = Math.Clamp(level, 1, 100);
         this.atlas = atlas;
+        mods = catalog.Mods;
         if (atlas?.GetValueOrDefault(Stat.MapDisableHeistCoinContractBlueprintDrops) > 0) { contracts = []; return; }
         contracts = Eligible(catalog, this.level, this.level);
         if (contracts.Length == 0 && belowFloor && Floor(catalog) is int floor && floor > this.level)
@@ -162,6 +165,25 @@ public sealed class HeistContractDrops
             ItemLevel = (byte)level,
             ContentData = new Dictionary<string, string> { [Item.HeistContractContentKey] = Convert.ToHexString(bytes.ToArray()) },
         };
+        // Atlas: "Non-Unique Heist Contracts found in your Maps have {0}% chance to have an additional Implicit Modifier",
+        // one of the four contract implicits (client Mods, implicit generation, contract domain). Each equally likely.
+        if (RandomRolls.Chance(atlas?.GetValueOrDefault(Stat.MapContractsDropWithAdditionalSpecialImplicitPctChance) ?? 0, 100, rng))
+            item = WithRandomImplicit(item, mods, SpecialImplicits, rng);
         return new(item, contract.Type);
     }
+
+    /// <summary>The item with one more implicit: one of the client Mods rows <paramref name="ids"/>, each equally likely
+    /// (one draw for the pick). Ids missing from the catalog are skipped; the item is unchanged when none is left.
+    /// Used for the Atlas "additional special implicit" stats of contracts and blueprints.</summary>
+    public static Item WithRandomImplicit(Item item, ModCatalog mods, IReadOnlyList<string> ids, Random rng)
+    {
+        var pool = ids.Select(mods.ById).OfType<ModCatalog.Mod>().ToArray();
+        return pool.Length == 0 ? item : item with { Mods = [.. item.Mods, pool[rng.Next(pool.Length)].Roll(ModSection.Implicit, rng)] };
+    }
+
+    static readonly string[] SpecialImplicits =
+    [
+        "HeistContractChestRewardsDuplicated", "HeistContractAdditionalIntelligence",
+        "HeistContractNPCPerksDoubled", "HeistContractBetterTargetValue",
+    ];
 }
