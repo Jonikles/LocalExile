@@ -238,7 +238,8 @@ static partial class HeistHazards
     // heistalarmlight.ot, heistalarmlight_green.ot and heistalarmlightspinning.ot: three shared states (red,
     // heist_alert, emerged). The wall lamps emerge on heist_alert 1 (a top-level handler the client runs) and the
     // spinning rig turns on at heist_alert 2 (its client script). heistbunkerambientlight.ot has no Positioned and its
-    // heist_alert handlers are commented out, so it is not created. Rooms on the route only.
+    // heist_alert handlers are commented out, so it is not created. Rooms on the route only. Created awake: the client
+    // neither draws nor animates an object outside the wake zone, and no monster wake step reaches these.
     static async Task ShowLights(Player p, HeistContractPlan plan, Wing wing)
     {
         var instance = p.Instance;
@@ -258,7 +259,7 @@ static partial class HeistHazards
                     StateMachine = Light(alert, emerged), Scale = tile.Scale, Flipped = tile.Flip,
                 }.Blob();
                 if (!await SendWorldCreate(p, id, () => InstanceEntities.CreateObject(id,
-                    InstanceEntities.ObjectTypeHash(tile.Type), blob), null, awaitBirth: false)) continue;
+                    InstanceEntities.ObjectTypeHash(tile.Type), blob), null, wake: true, awaitBirth: false)) continue;
                 instance.ContentState[key] = id.ToString();
                 created++;
             }
