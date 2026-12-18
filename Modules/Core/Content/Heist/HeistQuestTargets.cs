@@ -188,7 +188,7 @@ static partial class HeistQuest
             || Target(p.Layout.Level) is not { } line) return false;
         if (!HeistTrip.IsOwner(p))
         {
-            await PlayerOf(p).Tell("Only the Heist leader can complete the objective.");
+            await HeistModule.SendBackendError(p, HeistModule.PartyPromotionRequired, "PartyPromotionRequired (objective)");
             return true;
         }
         if (!await WorldOf(p).WalkUpTo(line.X, line.Y, 6, at)
@@ -198,11 +198,8 @@ static partial class HeistQuest
 
         if (q.IntOrNull("BaseItemTypesKey") is int plant && !instance.HasState(Planted))
         {
-            if (Carried(p, plant) is not { } item || ItemsOf(p).Remove(Bag, item.Id) is null)
-            {
-                await PlayerOf(p).Tell($"You need {ItemsFor(p).Row(plant)?.Name}.");
-                return true;
-            }
+            // No client message names the missing plant at the objective (5427 is the contract's own refusal).
+            if (Carried(p, plant) is not { } item || ItemsOf(p).Remove(Bag, item.Id) is null) return true;
             instance.SetState(Planted);
             await Removed(p, item, Flag(q, "HaveObjective2"));
             if (q.IntOrNull("HaveObjective") != null)

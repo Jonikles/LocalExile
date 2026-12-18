@@ -127,12 +127,11 @@ static class HeistSignature
         });
         if (change is null)
         {
-            await PlayerOf(p).Tell("Make room in your inventory to get your unused Heist contract and Markers back.");
+            await HeistModule.SendNoRoom(p, "Heist signature refund");
             return;
         }
         await PlayerOf(p).Send(InstanceItems.InventoryChange(PlayerInventories.InventoryId(PlayerInventories.MainInventory),
             items.NextRevision(PlayerInventories.MainInventory), change.RemovedIds, change.AddedItems), $"0x00bf Heist signature refunded ({why})");
-        await PlayerOf(p).Tell($"{why} Your contract and {record.Markers} Rogue's Markers were returned.");
     }
 
     static Task SendPayment(Player p, PlayerInventories items, byte row, PlayerInventories.Payment? payment, string what) =>

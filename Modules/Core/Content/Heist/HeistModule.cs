@@ -370,14 +370,10 @@ public sealed partial class HeistModule : IModule
     {
         if (player.Closed || player.LeavingArea || player.PendingTransfer is not null
             || player.PlayerLife == 0 || player.Character.HardcoreDeathRecorded) return;
-        if (HeistTrip.Current(player) is not null)
-        {
-            await PlayerOf(player).Tell("Use the portal at the entrance to leave this Heist.");
-            return;
-        }
+        if (HeistTrip.Current(player) is not null) return;
         if (!player.Character.LeagueQuestFlags.Contains(Quests.League.HeistVisitedHub))
         {
-            await PlayerOf(player).Tell("Use a Rogue's Marker in a town or hideout (Act 6+) to unlock the Rogue Harbour.");
+            await SendBackendError(player, HeistHubAccessError, "HeistHubAccessError");
             return;
         }
         if (AreaTransitionCatalog.HashOf(WaypointCatalog.HeistHub) is { } harbour && player.Layout.Hash != harbour)
@@ -387,4 +383,23 @@ public sealed partial class HeistModule : IModule
                 TransitionType = InstanceTransfer.TransitionWaypoint,
             }, why);
     }
+
+    // Heist notices are the client's own messages (S→C 0x18), never chat lines the server writes. 1-based BackendErrors
+    // ids (0-based row + 1): PartyPromotionRequired "You cannot perform this operation because you are not the party
+    // leader"; HeistHubAccessError "You must use a Rogue's Marker to access the Rogues' Harbour.".
+    internal const ushort PartyPromotionRequired = 33 + 1, HeistHubAccessError = 546 + 1;
+
+    /// <summary>A <c>BackendErrors</c> message by its 1-based id.</summary>
+    internal static Task SendBackendError(Player player, ushort id, string label) =>
+        PlayerOf(player).Send(InstanceProtocol.GameMessage(InstanceProtocol.GameMessageSource.BackendError, id),
+            $"0x0018 Heist {label} (BackendErrors {id - 1})");
+
+    /// <summary>A <c>ClientStrings</c> message by its 0-based row (the wire id is the row + 1).</summary>
+    internal static Task SendClientString(Player player, ushort row, string label) =>
+        PlayerOf(player).Send(InstanceProtocol.GameMessage(InstanceProtocol.GameMessageSource.ClientString, (ushort)(row + 1)),
+            $"0x0018 Heist {label} (ClientStrings {row})");
+
+    /// <summary>BackendErrors NotEnoughRoomForItem: "Not enough room for item."</summary>
+    internal static Task SendNoRoom(Player player, string why) =>
+        SendBackendError(player, InstanceProtocol.BackendErrorId.NotEnoughRoomForItem, $"NotEnoughRoomForItem ({why})");
 }

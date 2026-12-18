@@ -133,6 +133,9 @@ public sealed partial class HeistModule
         return true;
     }
 
+    // ClientStrings row 1244: "Item can only be used in Town or in a Hideout."
+    const ushort ItemErrorMustBeUsedInTownOrHideout = 1244;
+
     static async Task<bool> UseHeistCoin(IModuleContext module, Player player, byte row, InventoryItem item, ItemCatalog.BaseType type)
     {
         if (!type.Id.Equals(HeistCoinId, StringComparison.Ordinal)) return false;
@@ -143,15 +146,12 @@ public sealed partial class HeistModule
             || HideoutCatalog.ByArea(player.Layout.Hash) is not null;
         if (!inTownOrHideout)
         {
-            await PlayerOf(player).Tell("Rogue's Markers can only be used in a town or hideout.");
+            await SendClientString(player, ItemErrorMustBeUsedInTownOrHideout, "ItemErrorMustBeUsedInTownOrHideout");
             return true;
         }
+        // No client message names the Act 6 gate: the marker stays unused, without a word.
         if (!ClientHasQuestFlag(player, "Visited-6_town")
-            && !player.Character.LeagueQuestFlags.Contains(Quests.League.HeistVisitedHub))
-        {
-            await PlayerOf(player).Tell("You must reach Act 6 before travelling to the Rogue Harbour.");
-            return true;
-        }
+            && !player.Character.LeagueQuestFlags.Contains(Quests.League.HeistVisitedHub)) return true;
 
         // CurrencyItems: "Creates a portal to the Rogue Harbour from a Town or Hideout". It opens beside the player, as a
         // Portal Scroll's, and replaces the one an earlier marker opened. The marker is spent only once its portal stands.
