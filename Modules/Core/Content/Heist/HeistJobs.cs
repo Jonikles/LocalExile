@@ -335,7 +335,7 @@ static class HeistJobs
             await Say(p, plan, hired, id, BusyLine);
             return;
         }
-        bool sent = false;
+        bool sent = false, taken = false;
         try
         {
             sent = await SendWorldRecord(p, id, () =>
@@ -349,11 +349,12 @@ static class HeistJobs
                 order.Front = states is null ? Front(p, target, order.Size) : null;
                 if (SkillsFor(p).EffectId(JobSkill(p, ally, job, states).Effect) == DoorSmash)
                     order.RunUp = (order.Front = RunUp(p, ally, target, order) ?? order.Front) is not null;
+                taken = true;
                 return Approach(p, id, ally, order, now);
             }, $"Heist rogue {hired} takes job {job} at ({x}, {y}) for {seconds:0.###}s");
         }
-        finally { if (!sent) orders.TryRemove(id, out _); }
-        if (sent && mark is not null) await mark(p);
+        finally { if (!sent && !taken) orders.TryRemove(id, out _); }
+        if ((sent || taken) && mark is not null) await mark(p);
     }
 
     // The fallback spot of a rogue that cannot reach the object (Approach) and a ram's side of the door (RunUp):
@@ -387,9 +388,16 @@ static class HeistJobs
     // whose walks bring him no closer to the object three times in a row (no
     // way round; walking back and forth does not count) is put once beside the
     // spot the player used the object from.
-    static byte[] Approach(Player p, uint id, SpawnedMonster ally, Order order, double now)
+    // A lockstep client starts each walk at the start of the frame it is sent in
+    // and drops a Move under 3 cells (LockstepTakesMove): the walk is dated
+    // there, and a Move it would drop (or one of no length) is not sent and
+    // leaves the server's rogue where he is, as the client's stays. Returns null
+    // when nothing is sent; the order stays.
+    static byte[]? Approach(Player p, uint id, SpawnedMonster ally, Order order, double now)
     {
-        var from = ally.Walk.Position(now);
+        double at = p.Connection.LockstepClient ? LockstepOrderStart(p, now) : now;
+        var from = ally.Walk.Position(at);
+        var saved = ally.Walk.Save();
         ally.BusyUntil = order.BusyUntil = double.PositiveInfinity;
         order.Retry = now + RetrySeconds;
         int gap = Math.Max(Math.Abs(from.X - order.X), Math.Abs(from.Y - order.Y));
@@ -398,29 +406,36 @@ static class HeistJobs
             ?? (order.Tries == PlaceOnTry ? HeistWingGuards.RogueStand(p, ally, order.Stand) : null);
         if (place is { } cell && cell != from) return HeistWingGuards.PlaceRecord(id, ally, cell, now);
         (int X, int Y) to = from;
-        double arrives = now;
+        double arrives = at;
+        byte[]? Move()
+        {
+            if (to != from && (!p.Connection.LockstepClient || LockstepTakesMove(from, to)))
+                return InstanceProtocol.ActionStarted(id, from.X, from.Y, to.X, to.Y, 0x2909, 0xffff, p.MonsterOrderFlags);
+            ally.Walk.Restore(saved);
+            return null;
+        }
         bool there = false;
         if (order.RunUp && order.Front is { } spot && Behind(ally, spot, (order.X, order.Y)) is { } back)
         {
             // Retail's rogue walks past his run-up spot and steps back onto it, so he stands facing the door
             // for the charge's wind-up (the user's retail video). The step back is the last walk he is sent.
-            (_, to, arrives) = ally.Walk.Approach(back.X, back.Y, 0, now);
+            (_, to, arrives) = ally.Walk.Approach(back.X, back.Y, 0, at);
             if (to == back && Math.Abs(from.X - back.X) <= 1 && Math.Abs(from.Y - back.Y) <= 1)
             {
-                (_, to, arrives) = ally.Walk.Approach(spot.X, spot.Y, 0, now);
+                (_, to, arrives) = ally.Walk.Approach(spot.X, spot.Y, 0, at);
                 if (to == spot)
                 {
                     order.Progress.Start(Math.Max(now, arrives));
                     ally.BusyUntil = order.BusyUntil = order.Progress.Ends;
-                    return InstanceProtocol.ActionStarted(id, from.X, from.Y, to.X, to.Y, 0x2909, 0xffff, p.MonsterOrderFlags);
+                    return Move();
                 }
             }
             order.Retry = Math.Max(arrives, now + RetrySeconds);
-            return InstanceProtocol.ActionStarted(id, from.X, from.Y, to.X, to.Y, 0x2909, 0xffff, p.MonsterOrderFlags);
+            return Move();
         }
         if (order.Front is { } front)
         {
-            (_, to, arrives) = ally.Walk.Approach(front.X, front.Y, 1, now);
+            (_, to, arrives) = ally.Walk.Approach(front.X, front.Y, 1, at);
             there = ally.Walk.Floor(to.X, to.Y) && Math.Abs(to.X - front.X) <= 1 && Math.Abs(to.Y - front.Y) <= 1;
             // A walk to the run-up cut short goes on from where it ends at the next try. Falling back to the door
             // walked the server's rogue elsewhere than the walk the client was sent, so the client put him there
@@ -428,12 +443,12 @@ static class HeistJobs
             if (!there && order.RunUp)
             {
                 order.Retry = Math.Max(arrives, now + RetrySeconds);
-                return InstanceProtocol.ActionStarted(id, from.X, from.Y, to.X, to.Y, 0x2909, 0xffff, p.MonsterOrderFlags);
+                return Move();
             }
         }
         if (!there)
         {
-            (_, to, arrives) = ally.Walk.WalkUpTo(order.X, order.Y, order.Size, now);
+            (_, to, arrives) = ally.Walk.WalkUpTo(order.X, order.Y, order.Size, at);
             there = ally.Walk.Floor(to.X, to.Y) && PlayerWalk.InReach(to, (order.X, order.Y), order.Size, ally.Walk.Floor);
         }
         if (!there)
@@ -444,18 +459,18 @@ static class HeistJobs
             // before it falls back to the player's spot, which left it
             // standing where it was.
             int near = order.Size + NearSlack;
-            (_, to, arrives) = ally.Walk.Approach(order.X, order.Y, near, now);
+            (_, to, arrives) = ally.Walk.Approach(order.X, order.Y, near, at);
             there = ally.Walk.Floor(to.X, to.Y) && Math.Abs(to.X - order.X) <= near && Math.Abs(to.Y - order.Y) <= near;
         }
         if (!there)
         {
-            (_, to, arrives) = ally.Walk.Approach(order.Stand.X, order.Stand.Y, 2, now);
+            (_, to, arrives) = ally.Walk.Approach(order.Stand.X, order.Stand.Y, 2, at);
             there = ally.Walk.Floor(to.X, to.Y) && Math.Abs(to.X - order.Stand.X) <= 4 && Math.Abs(to.Y - order.Stand.Y) <= 4;
         }
         if (there) order.Progress.Start(Math.Max(now, arrives));
         else order.Retry = Math.Max(arrives, now + RetrySeconds);
         if (there) ally.BusyUntil = order.BusyUntil = order.Progress.Ends;
-        return InstanceProtocol.ActionStarted(id, from.X, from.Y, to.X, to.Y, 0x2909, 0xffff, p.MonsterOrderFlags);
+        return Move();
     }
 
     // A chest opens on its front, the side its placement's rotation faces.

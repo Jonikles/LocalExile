@@ -661,13 +661,28 @@ static partial class HeistWingGuards
             if (!ReferenceEquals(instance, player.Instance) || ally.Dead || player.LeavingArea) return null;
             ally.LastTarget = null;
             if (jump) return PlaceRecord(id, ally, to, now);
-            ally.Walk.Order(to.X, to.Y, now);
+            // A lockstep client starts the walk at the start of the frame it is sent in, from where its
+            // rogue stands then, and drops a Move under 3 cells: the walk is dated and begun there, and
+            // one the client would drop is not sent and leaves the server's rogue as the client's.
+            bool lockstep = player.Connection.LockstepClient;
+            double at = lockstep ? LockstepOrderStart(player, now) : now;
+            var start = ally.Walk.Position(at);
+            var saved = ally.Walk.Save();
+            ally.Walk.Order(to.X, to.Y, at);
             // A normal monster's search (100 expansions, as the client's) finds no way round a
             // long wall: rather than ordering the same failed walk every tick, a rogue far from
             // the leader is put in its place, as if it had caught up. One already close stays.
-            if (ally.Walk.Destination == from)
+            if (ally.Walk.Destination == start)
+            {
+                ally.Walk.Restore(saved);
                 return dx * dx + dy * dy > FarFromLeader * FarFromLeader ? PlaceRecord(id, ally, to, now) : null;
-            return InstanceProtocol.ActionStarted(id, from.X, from.Y, to.X, to.Y, 0x2909, 0xffff, player.MonsterOrderFlags);
+            }
+            if (lockstep && (!LockstepTakesMove(start, to) || !LockstepTakesMove(start, ally.Walk.Destination)))
+            {
+                ally.Walk.Restore(saved);
+                return null;
+            }
+            return InstanceProtocol.ActionStarted(id, start.X, start.Y, to.X, to.Y, 0x2909, 0xffff, player.MonsterOrderFlags);
         }, $"Heist rogue 0x{id:x} follows to ({to.X}, {to.Y})");
     }
 
