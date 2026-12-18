@@ -33,6 +33,9 @@ static partial class HeistHazards
         public readonly Dictionary<int, Group> Doors = [];
         public readonly Dictionary<int, Group> Turrets = [];
         public readonly Dictionary<uint, Site> Sites = [];
+        public readonly List<(uint Id, PlacedTileObject Tile)> Lights = [];
+        public volatile int LightAlert;
+        public volatile bool LightEmerged;
     }
     sealed class Area
     {
@@ -112,7 +115,10 @@ static partial class HeistHazards
 
     sealed record Placement(int Room, PlacedTileObject Tile, string Name);
 
-    static IEnumerable<Placement> Placements(Player p, HeistContractPlan plan)
+    const string LevelObjects = "/Heist/Objects/Level/";
+    const string AlarmLights = "Metadata/Terrain/Leagues/Heist/Objects/HeistAlarmLight";
+
+    static IEnumerable<Placement> Placements(Player p, HeistContractPlan plan, string type = LevelObjects)
     {
         // The client registers a level object's type only when its own level places it.
         // After a level desync a create of such a type throws "Unknown object type".
@@ -121,7 +127,7 @@ static partial class HeistHazards
         var level = p.Layout.Level!;
         foreach (var tile in level.RoomObjects.Concat(level.TileQuestObjects))
         {
-            if (!tile.Type.Contains("/Heist/Objects/Level/", StringComparison.Ordinal)) continue;
+            if (!tile.Type.Contains(type, StringComparison.Ordinal)) continue;
             for (int i = 0; i < rooms.Count; i++)
             {
                 var room = rooms[i];
@@ -219,6 +225,7 @@ static partial class HeistHazards
                     if (group.Traps.Count != 0 || group.Plate is not null) wing.Hazards.Add(group);
                     await Effects(p, group, group.Active(instance, alarm), instance.HasState(group.Key));
                 }
+                await ShowLights(p, plan, wing);
                 area.Wings[plan.WingIndex] = wing;
                 instance.SetState(Ready(plan));
             }
@@ -226,6 +233,64 @@ static partial class HeistHazards
                 Close(p, site, site.Group.Active(instance, wing.Alarm));
         }
         finally { area.Gate.Release(); }
+    }
+
+    // heistalarmlight.ot, heistalarmlight_green.ot and heistalarmlightspinning.ot: three shared states (red,
+    // heist_alert, emerged). The wall lamps emerge on heist_alert 1 (a top-level handler the client runs) and the
+    // spinning rig turns on at heist_alert 2 (its client script). heistbunkerambientlight.ot has no Positioned and its
+    // heist_alert handlers are commented out, so it is not created. Rooms on the route only.
+    static async Task ShowLights(Player p, HeistContractPlan plan, Wing wing)
+    {
+        var instance = p.Instance;
+        int alert = wing.LightAlert = wing.Alarm ? 2 : 0, created = 0;
+        // A lamp created at alert 1 or 2 is already out (its client create handler plays inactive).
+        bool emerged = wing.LightEmerged = alert > 0;
+        foreach (var (room, tile, _) in Placements(p, plan, AlarmLights))
+        {
+            string key = $"Heist.light.{plan.WingIndex}.{tile.X}.{tile.Y}";
+            if (!instance.ContentState.TryGetValue(key, out var existing) || !uint.TryParse(existing, out uint id)
+                || !p.Area.Objects.Has(id)) id = instance.World.TakeObjectId();
+            if (!p.Area.Objects.Has(id))
+            {
+                string? model = string.IsNullOrEmpty(tile.Model) ? null : tile.Model;
+                byte[] blob = new QuestObject(tile.X, tile.Y, Prop, tile.Rotation, tile.Z, model)
+                {
+                    StateMachine = Light(alert, emerged), Scale = tile.Scale, Flipped = tile.Flip,
+                }.Blob();
+                if (!await SendWorldCreate(p, id, () => InstanceEntities.CreateObject(id,
+                    InstanceEntities.ObjectTypeHash(tile.Type), blob), null, awaitBirth: false)) continue;
+                instance.ContentState[key] = id.ToString();
+                created++;
+            }
+            wing.Lights.Add((id, tile));
+        }
+        if (wing.Lights.Count > 0)
+            Console.WriteLine($"[gateway] Heist wing {plan.WingIndex} alarm lights: {wing.Lights.Count} on the route ({created} created), heist_alert {alert}");
+    }
+
+    // heistalarmlight.ot plays emerge on heist_alert 1, and on 2 only while emerged is 0: the client runs both from
+    // the state change. emerged 1 from the alert-1 update on keeps the lamp from coming out a second time at 2.
+    static StateMachineData Light(int alert, bool emerged) =>
+        States(("red", 0), ("heist_alert", alert), ("emerged", emerged ? 1 : 0));
+
+    // The alert the lights show: 1 while the lockdown counts down, 2 once it is over or the target is taken.
+    static async Task Lights(Player p, HeistMissionController missions)
+    {
+        if (!IsMonsterRunner(p) || p.Paused || p.LeavingArea || p.Closed || HeistTrip.Current(p) is not { } run
+            || !Areas.TryGetValue(p.Instance, out var area)) return;
+        foreach (var plan in run.Wings)
+        {
+            if (!area.Wings.TryGetValue(plan.WingIndex, out var wing) || wing.Lights.Count == 0) continue;
+            var mission = missions.For(p.Instance, plan);
+            int alert = mission.LockdownFinished || HeistExtraction.Taken(p.Instance, plan) ? 2 : mission.LockdownActive ? 1 : 0;
+            if (alert == wing.LightAlert) continue;
+            wing.LightAlert = alert;
+            var machine = Light(alert, wing.LightEmerged |= alert == 1);
+            foreach (var (id, _) in wing.Lights)
+                if (p.Area.Objects.Has(id))
+                    await SendWorldRecord(p, id, InstanceEntities.StateMachineUpdate(id, (byte)Array.IndexOf(Prop, "StateMachine"), machine), null);
+            Console.WriteLine($"[gateway] Heist wing {plan.WingIndex} alarm lights: heist_alert {alert} on {wing.Lights.Count}");
+        }
     }
 
     // A blocking TriggerableBlockage stamps its model's Hull at the placed angle and scale (a Blocker_General is an
@@ -264,6 +329,14 @@ static partial class HeistHazards
         SendWorldRecord(p, site.Id, InstanceEntities.StateMachineUpdate(site.Id,
             (byte)Array.IndexOf(site.Shape.Parts, "StateMachine"), machine), note);
 
+    // An active hazard panel's states while a rogue has its order and after (HeistJobs.Mark).
+    static Task Mark(Player p, Wing wing, Site site)
+    {
+        if (site.Shape.States.SharedStates.Count == 0 || !site.Group.Active(p.Instance, wing.Alarm)) return Task.CompletedTask;
+        var machine = HeistJobs.Mark(p.Instance, site.Id, Machine(site, wing.Alarm, true, p.Instance.HasState(site.Group.Key)));
+        return Change(p, site, machine, $"Heist hazard {site.Name} job mark: {HeistJobs.Marks(machine)}");
+    }
+
     static async Task Refresh(Player p, Wing wing, Group group)
     {
         bool active = group.Active(p.Instance, wing.Alarm), cleared = p.Instance.HasState(group.Key);
@@ -280,7 +353,7 @@ static partial class HeistHazards
             if (site.Shape.Parts.Contains("Actor"))
                 await SendWorldRecord(p, site.Id, InstanceProtocol.SetStance(site.Id, active ? (byte)1 : (byte)0), null);
             if (site.Shape.States.SharedStates.Count != 0)
-                await Change(p, site, Machine(site, wing.Alarm, active, cleared),
+                await Change(p, site, HeistJobs.Mark(p.Instance, site.Id, Machine(site, wing.Alarm, active, cleared)),
                     site.Shape.Control is null ? null : $"Heist hazard {site.Name} at ({site.Tile.X}, {site.Tile.Y}) active={active}");
         }
         await Effects(p, group, active, cleared);
@@ -312,12 +385,15 @@ static partial class HeistHazards
         GameEvents.ObjectUse.Add(module.Manifest.Id, (p, use, at) => Use(p, use.TargetId, at, missions));
         GameEvents.Packet(InstanceHeist.BeginJobId).Add(module.Manifest.Id, (p, bytes) =>
             InstanceHeist.TryReadBeginJob(bytes, out uint target)
-                ? Use(p, target, AreaTime(p), missions) : Task.FromResult(false));
+                ? Use(p, target, AreaTime(p), missions, jobRequest: true) : Task.FromResult(false));
         GameEvents.AreaTick.Add(module.Manifest.Id, start => HeistTables.IsMissionArea(start.Layout.Id, start.Layout.Hash)
             ? (p, dt) => Tick(p, missions) : null);
+        GameEvents.AreaTick.Add(module.Manifest.Id, start => HeistTables.IsMissionArea(start.Layout.Id, start.Layout.Hash)
+            ? (p, dt) => Lights(p, missions) : null);
     }
 
-    static async Task<bool> Use(Player p, uint id, double at, HeistMissionController missions)
+    // A job order (jobRequest) leaves the player where it stands: only the rogue walks.
+    static async Task<bool> Use(Player p, uint id, double at, HeistMissionController missions, bool jobRequest = false)
     {
         var instance = p.Instance;
         if (HeistTrip.WingAt(p) is not { } plan) return false;
@@ -331,11 +407,16 @@ static partial class HeistHazards
         var group = site.Group;
         bool Live() => p.Instance == instance && p.PlayerLife > 0 && !p.LeavingArea && !p.Closed && group.Active(instance, wing.Alarm);
         bool Current() => Live() && HeistTrip.WingAt(p)?.WingIndex == plan.WingIndex;
-        if (site.Shape.Control is not { } panel || !Current()
-            || !await WorldOf(p).WalkUpTo(site.Tile.X, site.Tile.Y, 9, at) || !Current()) return true;
+        if (site.Shape.Control is not { } panel) return true;
+        if (!Current() || jobRequest && panel.Job < 0)
+        {
+            if (jobRequest) HeistJobs.Refuse(id, panel.Job < 0 ? "hazard has no job" : "hazard already disabled");
+            return true;
+        }
+        if (!jobRequest && (!await WorldOf(p).WalkUpTo(site.Tile.X, site.Tile.Y, 9, at) || !Current())) return true;
         if (panel.Job < 0) await Complete(p);
         else await HeistJobs.Begin(p, plan, panel.Job, id, site.Tile.X, site.Tile.Y, panel.Milliseconds, wing.Alarm, Complete,
-            states: site.Shape.States);
+            states: site.Shape.States, mark: q => Mark(q, wing, site));
         return true;
 
         async Task Complete(Player player)

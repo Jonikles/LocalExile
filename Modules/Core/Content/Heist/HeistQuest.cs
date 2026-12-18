@@ -300,7 +300,7 @@ static partial class HeistQuest
         tracker.Plan = plan;
     }
 
-    public static async Task Enter(Player p, HeistContractPlan plan)
+    public static async Task Enter(Player p, HeistContractPlan plan, bool lockdownFinished)
     {
         if (plan.Quest is not { } q || HeistExtraction.Taken(p, plan)) return;
         if (HeistTrip.IsOwner(p))
@@ -309,7 +309,7 @@ static partial class HeistQuest
             await Track(p, Flag(q, "QuestActive"), "HeistMissionInArea", "HeistMissionEnteredWing");
         }
         if (plan.BossRecord != 0) await Arena(p, plan, q);
-        else if (q.Index != 0) await PlaceTarget(p, plan);
+        else if (q.Index != 0) await PlaceTarget(p, plan, lockdownFinished);
     }
 
     public static Task Acquired(Player p, HeistContractPlan plan) =>

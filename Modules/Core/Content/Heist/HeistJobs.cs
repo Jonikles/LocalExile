@@ -86,6 +86,8 @@ static class HeistJobs
         // A chest's opening side: the cell before it that the rogue works from.
         public (int X, int Y)? Front;
         public double Retry = double.PositiveInfinity;
+        // Resends the target's states (Mark) when the order starts and when it ends.
+        public Func<Player, Task>? Mark;
     }
 
     // Walk retry pacing for a rogue on its way to a job (Estimated, our own
@@ -253,25 +255,61 @@ static class HeistJobs
 
     // The client times the job bar itself (0x141eb0ee0): the job's speed stat,
     // then the rogue's job level against the HeistJobs row's coefficient, then
-    // the contract's objective completion time, 0.1 s at least. Speeds divide
-    // the time and negative ones multiply it. The base is the lockdown-adjusted
-    // pick time (NominalMs). The client also scales by the target's level with a
-    // coefficient that is 0 for every job, and reads the completion stat a second
-    // time around the target, which we have no source for.
-    internal static double Seconds(int job, int level, int timeMs, bool lockdown, Func<uint, int> get, bool securityDoor = false)
+    // the objective completion time, 0.1 s at least. Speeds divide the time and
+    // negative ones multiply it. The base is the lockdown-adjusted pick time
+    // (NominalMs). The client also scales by the target's level with a
+    // coefficient that is 0 for every job. It applies the completion stat twice,
+    // one after the other: the rogue's own value (its gear), then the area's
+    // value (the contract's mods), so +20% gear with -30% contract is
+    // 1.3 / 1.2 = 1.083x, not a summed -10% (1.1x).
+    internal static double Seconds(int job, int level, int timeMs, bool lockdown, Func<uint, int> rogue, Func<uint, int> area,
+        bool securityDoor = false)
     {
-        double seconds = Rate(NominalMs(job, timeMs, lockdown, get, securityDoor) / 1000d, get(Speed[job]));
+        int Both(uint stat) => rogue(stat) + area(stat);
+        double seconds = Rate(NominalMs(job, timeMs, lockdown, Both, securityDoor) / 1000d, Both(Speed[job]));
         seconds /= 1 + (level - 1) * ClientTables.Table("HeistJobs")[job].Real("__col4");
-        seconds = Rate(seconds, get(Stat.HeistContractObjectiveCompletionTimePlusPct));
+        seconds = Rate(seconds, rogue(Stat.HeistContractObjectiveCompletionTimePlusPct));
+        seconds = Rate(seconds, area(Stat.HeistContractObjectiveCompletionTimePlusPct));
         return Math.Clamp(seconds, 0.1, 30);
     }
 
     static double Rate(double seconds, int pct) => pct >= 0 ? seconds / (1 + pct / 100d) : seconds * (1 - pct / 100d);
 
+    // The client sends a job order (0x027a) for the nearest job target within this many units of the player, plus the
+    // target's size, and does not walk the player there (FUN_1401634f0 case 9).
+    const int OrderReach = 75;
+
+    // A job order the server turns down: the target is open, has no job, or is out of the order's reach.
+    public static void Refuse(uint target, string why) => Console.WriteLine($"[gateway] Heist job order for 0x{target:x} refused: {why}");
+
+    // Retail marks a target while a rogue has its order (0x141af5040): being_opened 1 and heist_locked 1, so the
+    // client drops its "Begin ..." label (shown only on heist_locked 2 or 3), and puts heist_locked back to 2 when
+    // the job stops (0x141af58a0). Set skips a state the target's script does not declare (doors and hazard panels
+    // have no being_opened). HeistChestBase.ot plays niles_explode on heist_locked 1 of lock type 10, so that chest
+    // keeps heist_locked 2 and gets only being_opened.
+    public static StateMachineData Mark(InstanceState instance, uint target, StateMachineData machine)
+    {
+        if (!machine.TryGet("heist_locked", out int locked) || locked != 2
+            || !Orders.TryGetValue(instance, out var orders) || !orders.Values.Any(o => o.Target == target)) return machine;
+        machine = machine.Set("being_opened", 1);
+        return machine.TryGet("heist_lock_type", out int type) && type == 10 ? machine : machine.Set("heist_locked", 1);
+    }
+
+    public static string Marks(StateMachineData machine) =>
+        $"heist_locked {(machine.TryGet("heist_locked", out int locked) ? locked : -1)}"
+        + $" being_opened {(machine.TryGet("being_opened", out int busy) ? busy.ToString() : "-")}";
+
     public static async Task Begin(Player p, HeistContractPlan plan, int job, uint target, int x, int y, int timeMs,
         bool lockdown, Func<Player, Task> complete, byte? specialist = null, StateMachineData? states = null,
-        bool securityDoor = false)
+        bool securityDoor = false, Func<Player, Task>? mark = null)
     {
+        var from = p.Walk.Position(AreaTime(p));
+        int reach = OrderReach + p.StationaryInteractionSize(target);
+        if ((long)(from.X - x) * (from.X - x) + (long)(from.Y - y) * (from.Y - y) > (long)reach * reach)
+        {
+            Refuse(target, $"player at ({from.X}, {from.Y}) is more than {reach} from ({x}, {y})");
+            return;
+        }
         int slot = specialist is byte npc ? plan.Wing.Crew.ToList().IndexOf(npc) : HeistCrew.Slot(plan, job);
         if (slot < 0 || (uint)job >= Speed.Length) return;
         byte hired = plan.Wing.Crew[slot];
@@ -283,9 +321,11 @@ static class HeistJobs
         // The client's job level (0x141eb11f0): each stat counts from 0 up, and the sum has no cap.
         tier += Math.Max(0, HeistCrew.Bonus(p, plan, Stat.HeistJobLevelPlus, hired))
             + Math.Max(0, HeistCrew.Bonus(p, plan, HeistProgress.JobLevelStatFor((byte)job), hired));
-        double seconds = Seconds(job, tier, timeMs, lockdown, key => HeistCrew.Bonus(p, plan, key, hired), securityDoor);
+        // Bonus with no rogue of that number counts only the area's (contract's) part.
+        int Area(uint key) => HeistCrew.Bonus(p, plan, key, byte.MaxValue);
+        double seconds = Seconds(job, tier, timeMs, lockdown, key => HeistCrew.Bonus(p, plan, key, hired) - Area(key), Area, securityDoor);
         int avoid = HeistCrew.Bonus(p, plan, Stat.HeistInterruptionResistancePct, hired);
-        var order = new Order(p, plan, hired, job, tier, target, states, x, y, new Work(seconds, avoid, AreaRng(p)), complete);
+        var order = new Order(p, plan, hired, job, tier, target, states, x, y, new Work(seconds, avoid, AreaRng(p)), complete) { Mark = mark };
         if (!orders.TryAdd(id, order))
         {
             await Say(p, plan, hired, id, BusyLine);
@@ -301,7 +341,7 @@ static class HeistJobs
                 ally.LastTarget = null;
                 ally.Aggro = false;
                 order.Size = p.StationaryInteractionSize(target);
-                order.Stand = p.Walk.Position(now);
+                order.Stand = Stand(p, p.Walk.Position(now), x, y, order.Size);
                 order.Front = states is null ? Front(p, target, order.Size) : null;
                 if (SkillsFor(p).EffectId(JobSkill(p, ally, job, states).Effect) == DoorSmash)
                     order.RunUp = (order.Front = RunUp(p, ally, target, order) ?? order.Front) is not null;
@@ -309,6 +349,28 @@ static class HeistJobs
             }, $"Heist rogue {hired} takes job {job} at ({x}, {y}) for {seconds:0.###}s");
         }
         finally { if (!sent) orders.TryRemove(id, out _); }
+        if (sent && mark is not null) await mark(p);
+    }
+
+    // The fallback spot of a rogue that cannot reach the object (Approach) and a ram's side of the door (RunUp):
+    // where the player stands after a click, which walked the player up to the object. A job order from afar leaves
+    // the player there, so the spot is the last floor cell on the line from the player towards the object, stopping
+    // in walk-up range of it or at the first wall or blocker on the way.
+    static (int X, int Y) Stand(Player p, (int X, int Y) from, int x, int y, int size)
+    {
+        int dx = Math.Abs(x - from.X), dy = -Math.Abs(y - from.Y), sx = from.X < x ? 1 : -1, sy = from.Y < y ? 1 : -1;
+        int err = dx + dy;
+        var at = from;
+        while (!PlayerWalk.InWalkUpRange(at, (x, y), size))
+        {
+            var next = at;
+            int e2 = 2 * err;
+            if (e2 >= dy) { err += dy; next.X += sx; }
+            if (e2 <= dx) { err += dx; next.Y += sy; }
+            if (!p.Walk.Floor(next.X, next.Y)) break;
+            at = next;
+        }
+        return at;
     }
 
     // The rogue walks up to the job's object and the timer starts on arrival,
@@ -485,6 +547,7 @@ static class HeistJobs
                 {
                     if (order.FreedDoorway) await HeistBarriers.RestoreDoorway(runner, order.Target);
                     if (order.Job == 4) await HeistBarriers.Working(runner, order.Target, false);
+                    if (order.Mark is { } unmark && runner.Area.Objects.Has(order.Target)) await unmark(runner);
                 }
                 continue;
             }
@@ -538,6 +601,8 @@ static class HeistJobs
             if (order.Bar) await SendWorldRecord(runner, id, InstanceProtocol.ActionEnded(id), $"Heist rogue 0x{id:x} ends job {order.Job}");
             if (order.Watch) await JobState(runner, id, ally, -1, -1);
             if (live) await order.Complete(p);
+            // A target the job did not open goes back to heist_locked 2 (Mark).
+            if (order.Mark is { } restore && runner.Area.Objects.Has(order.Target)) await restore(runner);
             if (order.FreedDoorway) await HeistBarriers.RestoreDoorway(runner, order.Target);
             // No client text exists for a rogue that cannot reach its job
             // (Estimated wording).

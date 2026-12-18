@@ -315,11 +315,21 @@ static class HeistBarriers
         if (delay == 0) await Blockage(p, site, closed, leaves: settle == 0);
         await UpdateSeal(p, site, closed ? 0 : 2);
         byte index = (byte)Array.IndexOf(site.Shape.Components, "StateMachine");
-        await SendWorldRecord(p, site.Id, InstanceEntities.StateMachineUpdate(site.Id, index, Machine(p, plan, site.Shape, alarm, closed, blasted)),
+        await SendWorldRecord(p, site.Id, InstanceEntities.StateMachineUpdate(site.Id, index,
+                HeistJobs.Mark(p.Instance, site.Id, Machine(p, plan, site.Shape, alarm, closed, blasted))),
             $"Heist door {site.Id} {(closed ? "closed" : "opened")}{(delay > 0 ? $", doorway frees in {delay} ms" : closed ? "" : ", doorway free")}"
             + (settle > delay ? $", leaves block at {settle} ms" : ""));
         if (delay > 0) FreeLater(p, p.Instance, site, delay, leaves: settle == delay);
         if (settle > delay) FreeLater(p, p.Instance, site, settle, leaves: true);
+    }
+
+    // A closed door's states while a rogue has its order and after (HeistJobs.Mark).
+    static Task Mark(Player p, HeistContractPlan plan, Site site, bool alarm)
+    {
+        if (p.Instance.HasState(site.Key)) return Task.CompletedTask;
+        var machine = HeistJobs.Mark(p.Instance, site.Id, Machine(p, plan, site.Shape, alarm, true, p.Instance.HasState(site.Key + Blasted)));
+        return SendWorldRecord(p, site.Id, InstanceEntities.StateMachineUpdate(site.Id,
+            (byte)Array.IndexOf(site.Shape.Components, "StateMachine"), machine), $"Heist door {site.Id} job mark: {HeistJobs.Marks(machine)}");
     }
 
     static async Task Blockage(Player p, Site site, bool closed, bool leaves = true)
@@ -414,7 +424,7 @@ static class HeistBarriers
         GameEvents.ObjectUse.Add(module.Manifest.Id, (p, use, at) => Use(p, use.TargetId, at, missions));
         GameEvents.Packet(InstanceHeist.BeginJobId).Add(module.Manifest.Id, (p, bytes) =>
             InstanceHeist.TryReadBeginJob(bytes, out uint target)
-                ? Use(p, target, AreaTime(p), missions) : Task.FromResult(false));
+                ? Use(p, target, AreaTime(p), missions, jobRequest: true) : Task.FromResult(false));
     }
 
     public static async Task OpenRelated(Player p, HeistContractPlan plan, int room)
@@ -425,7 +435,8 @@ static class HeistBarriers
                 await Update(p, plan, site, false, false);
     }
 
-    static async Task<bool> Use(Player p, uint id, double at, HeistMissionController missions)
+    // A job order (jobRequest) leaves the player where it stands: only the rogue walks.
+    static async Task<bool> Use(Player p, uint id, double at, HeistMissionController missions, bool jobRequest = false)
     {
         var instance = p.Instance;
         if (HeistTrip.Current(p) is null || HeistTrip.WingAt(p) is not { } plan) return false;
@@ -436,17 +447,22 @@ static class HeistBarriers
             if (!Areas.TryGetValue(instance, out area)) return false;
         }
         if (!area.Sites.TryGetValue(id, out var site)) return false;
-        if (plan.WingIndex != site.Wing || p.PlayerLife == 0
-            || instance.HasState(site.Key) || site.Shape.Components == Vault) return true;
+        if (plan.WingIndex != site.Wing || p.PlayerLife == 0) return true;
+        if (instance.HasState(site.Key) || site.Shape.Components == Vault || jobRequest && site.Shape.Job < 0)
+        {
+            if (jobRequest) HeistJobs.Refuse(id, instance.HasState(site.Key) ? "door already open" : "door has no job");
+            return true;
+        }
         var mission = missions.For(p, plan);
         if (site.Shape.Security && !mission.LockdownFinished) return true;
-        if (!await WorldOf(p).WalkUpTo(site.Tile.X, site.Tile.Y, 9, at)) return true;
+        if (!jobRequest && !await WorldOf(p).WalkUpTo(site.Tile.X, site.Tile.Y, 9, at)) return true;
         bool Live() => p.Instance == instance && p.PlayerLife > 0 && !p.LeavingArea && !p.Closed && !instance.HasState(site.Key);
         bool Current() => Live() && HeistTrip.WingAt(p)?.WingIndex == plan.WingIndex;
         if (!Current()) return true;
         if (site.Shape.Job >= 0)
             await HeistJobs.Begin(p, plan, site.Shape.Job, id, site.Tile.X, site.Tile.Y, site.Shape.TimeMs,
-                mission.LockdownFinished, Complete, states: site.Shape.States, securityDoor: site.Shape.Security);
+                mission.LockdownFinished, Complete, states: site.Shape.States, securityDoor: site.Shape.Security,
+                mark: q => Mark(q, plan, site, missions.For(q, plan).LockdownFinished));
         else await Complete(p);
         return true;
 

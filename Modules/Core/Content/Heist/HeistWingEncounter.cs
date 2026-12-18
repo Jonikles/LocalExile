@@ -168,7 +168,7 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
 
         if (plan is not null)
         {
-            if (plan.Quest is not null) await HeistQuest.Enter(p, plan);
+            if (plan.Quest is not null) await HeistQuest.Enter(p, plan, missions.For(p, plan).LockdownFinished);
             await Activate(p, plan);
         }
         else if (!run.Blueprint && run.Quest is null) await HeistWingGuards.EntranceCrew(p, run);
@@ -349,7 +349,7 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                 if (def is null) continue;
                 string key = $"Heist.chest.{plan.WingIndex}.{i}.{n++}";
                 bool opened = instance.HasState(key);
-                if (opened && (target is not null || !Stays(def))) continue;
+                if (opened && !Stays(def)) continue;
                 var (x, y, angle) = AreaObjects.Place(room, point.X, point.Y, point.Angle);
                 string objectKey = key + ".object";
                 if (!instance.ContentState.TryGetValue(objectKey, out var value) || !uint.TryParse(value, out uint id)
@@ -358,7 +358,7 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                     var obj = new QuestObject(x, y, def.Components, angle, Model: def.Model, Opened: opened)
                     {
                         StateMachine = ChestStates(p, plan, def, alarm, opened), InteractionFlags = opened ? (byte)0 : (byte)1,
-                        RewardDisplay = target is null ? null : new RewardDisplayData(target,
+                        RewardDisplay = target is null ? null : opened ? RewardDisplayData.Empty : new RewardDisplayData(target,
                             OpenAttempts: instance.HasState(key + ".cracked") ? 1 : 0),
                     };
                     id = instance.World.TakeObjectId();
@@ -375,7 +375,9 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
     // the assigned rogue's per-wing allowance on completion, never on a request.
     readonly record struct Lock(int Type, int Job, int TimeMs, byte? Specialist = null, string? Charge = null);
 
-    static Lock? ChestLock(Player p, HeistContractPlan plan, Display display, int alarm)
+    // With lastShown, after lockdown: the override a chest showed before the allowances ran out (Niles' is
+    // offered last), else its lock from before lockdown.
+    static Lock? ChestLock(Player p, HeistContractPlan plan, Display display, int alarm, bool lastShown = false)
     {
         if (display.Kind == 0) return null;
         if (alarm == 2)
@@ -387,39 +389,64 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                 for (int i = 0; i < limit; i++)
                 {
                     string key = $"Heist.override.{plan.WingIndex}.{rogue}.{i}";
-                    // Estimated: no client or retail source for the 2500 ms override time.
-                    if (!p.Instance.HasState(key)) return new(type, job, 2500, rogue, key);
+                    // The override keeps the chest's own heist_pick_time (its script: 5000 on the locked reward-room
+                    // and lockpick chests), which the client's job bar reads from the chest (0x141af4920).
+                    if (lastShown || !p.Instance.HasState(key)) return new(type, job, PickTime(display), rogue, key);
                 }
                 return null;
             }
-            return Override(3, 9, 1, Stat.HeistContractMechanicalUnlockCount)
-                ?? Override(1, 10, 4, Stat.HeistContractMagicalUnlockCount);
+            var lockdown = lastShown
+                ? Override(1, 10, 4, Stat.HeistContractMagicalUnlockCount) ?? Override(3, 9, 1, Stat.HeistContractMechanicalUnlockCount)
+                : Override(3, 9, 1, Stat.HeistContractMechanicalUnlockCount) ?? Override(1, 10, 4, Stat.HeistContractMagicalUnlockCount);
+            if (lockdown is not null || !lastShown) return lockdown;
         }
         var states = display.Machine;
         if (!states.TryGet("heist_locked", out int locked) || locked != 2
             || !states.TryGet("heist_lock_type", out int type)) return null;
         int job = ClientTables.Table("HeistLockType")[type].Int("HeistJobsKey");
         return HeistCrew.Slot(plan, job) < 0 ? null
-            : new(type, job, states.TryGet("heist_pick_time", out int time) ? time : 2500);
+            : new(type, job, PickTime(display));
     }
+
+    static int PickTime(Display display) => display.Machine.TryGet("heist_pick_time", out int time) ? time : 2500;
 
     static StateMachineData ChestStates(Player p, HeistContractPlan plan, Display display, int alarm, bool opened = false)
     {
         var job = opened ? null : ChestLock(p, plan, display, alarm);
         var machine = display.Machine.Set("heist_alert", alarm).Set("perception_hidden", 0)
             .Set("door_opened", 1).Set("opened", opened ? 1 : 0).Set("pickable", job.HasValue ? 1 : 0);
-        return job is { } work
+        // HeistChestBase.ot: heist_alert 2 alone gives the lockdown look (the guard rig). On lock types 9 and 10,
+        // heist_locked 1 plays niles_explode and 0 plays tibbs_explode or the rig's end, so a chest nobody may
+        // open after lockdown keeps the lock it showed last.
+        var shown = job ?? (!opened && alarm == 2 ? ChestLock(p, plan, display, alarm, lastShown: true) : null);
+        return shown is { } work
             ? machine.Set("heist_lock_type", work.Type).Set("heist_pick_time", work.TimeMs).Set("heist_locked", 2)
-            : machine.Set("heist_locked", alarm == 2 && !opened ? 1 : 0);
+            : machine.Set("heist_locked", 0);
     }
 
-    static async Task UpdateCase(Player player, HeistContractPlan plan, Case box, int alarm, bool opened)
+    // overrideType: the lockdown override (HeistLockType 9 or 10) the chest was opened with.
+    static async Task UpdateCase(Player player, HeistContractPlan plan, Case box, int alarm, bool opened, int? overrideType = null)
     {
         var parts = box.Display.Components.ToList();
         int machine = parts.IndexOf("StateMachine");
         if (machine >= 0)
-            await SendWorldRecord(player, box.Id, InstanceEntities.StateMachineUpdate(box.Id, (byte)machine,
-                ChestStates(player, plan, box.Display, alarm, opened)), $"Heist case {box.Key} alert {alarm} opened {opened}");
+        {
+            var states = ChestStates(player, plan, box.Display, alarm, opened);
+            if (!opened) states = HeistJobs.Mark(player.Instance, box.Id, states);
+            // HeistChestBase.ot: on type 9 heist_locked 0 plays tibbs_explode and hides the chest; on type 10,
+            // 1 plays niles_explode a second later and 0 then ends the rig.
+            if (opened && overrideType is { } type)
+                states = states.Set("heist_lock_type", type).Set("heist_locked", type == 10 ? 1 : 0);
+            await SendWorldRecord(player, box.Id, InstanceEntities.StateMachineUpdate(box.Id, (byte)machine, states),
+                $"Heist case {box.Key} alert {alarm} opened {opened} override {overrideType}: {HeistJobs.Marks(states)}");
+            if (opened && overrideType == 10)
+            {
+                var area = player.Area;
+                SendAfter(player, 1, () => SendWorldRecord(player, box.Id, InstanceEntities.StateMachineUpdate(box.Id, (byte)machine,
+                    states.Set("heist_locked", 0)), $"Heist case {box.Key} Niles override done",
+                    still: () => ReferenceEquals(player.Area, area) && area.Objects.Has(box.Id)));
+            }
+        }
         int display = parts.IndexOf("HeistRewardDisplay");
         if (opened && display >= 0)
             await SendWorldRecord(player, box.Id, InstanceEntities.RewardDisplayUpdate(box.Id, (byte)display,
@@ -454,7 +481,12 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
         if (!state.Shown) await Activate(p, plan);
         if (!state.Cases.TryGetValue(id, out var box)) return false;
         var instance = p.Instance;
-        if (p.Closed || p.LeavingArea || p.PlayerLife == 0 || instance.HasState(box.Key)) return true;
+        if (p.Closed || p.LeavingArea || p.PlayerLife == 0) return true;
+        if (instance.HasState(box.Key))
+        {
+            if (jobRequest) HeistJobs.Refuse(id, "chest already open");
+            return true;
+        }
         if (box.Target is not null && !HeistTrip.IsOwner(p))
         {
             await PlayerOf(p).Tell("Only the Heist leader can take the target.");
@@ -464,11 +496,17 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
         int Alarm() => mission.LockdownFinished || HeistExtraction.Taken(p, plan) ? 2 : mission.LockdownActive ? 1 : 0;
         bool Live() => instance == p.Instance && !p.Closed && !p.LeavingArea && p.PlayerLife > 0 && !instance.HasState(box.Key);
         bool Current() => Live() && HeistTrip.WingAt(p)?.WingIndex == plan.WingIndex;
-        if (jobRequest && ChestLock(p, plan, box.Display, Alarm()) is null) return true;
-        if (!await WorldOf(p).WalkUpTo(box.X, box.Y, 5, at) || !Current()) return true;
+        if (jobRequest && ChestLock(p, plan, box.Display, Alarm()) is null)
+        {
+            HeistJobs.Refuse(id, "chest has no job");
+            return true;
+        }
+        // A job order leaves the player where it stands: only the rogue walks.
+        if (!jobRequest && !await WorldOf(p).WalkUpTo(box.X, box.Y, 5, at) || !Current()) return true;
         var job = ChestLock(p, plan, box.Display, Alarm());
         if (job is { } work)
-            await HeistJobs.Begin(p, plan, work.Job, id, box.X, box.Y, work.TimeMs, mission.LockdownFinished, Complete, work.Specialist);
+            await HeistJobs.Begin(p, plan, work.Job, id, box.X, box.Y, work.TimeMs, mission.LockdownFinished, Complete, work.Specialist,
+                mark: q => instance.HasState(box.Key) ? Task.CompletedTask : UpdateCase(q, plan, box, Alarm(), false));
         else if (!jobRequest) await Complete(p);
         return true;
 
@@ -481,21 +519,22 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                 int alarm = Alarm();
                 if (alarm == 2 && job?.Charge is null || job != ChestLock(opener, plan, box.Display, alarm)) return;
                 if (job?.Charge is { } charge && !instance.SetState(charge)) return;
-                await Open(opener, plan, state, box, alarm);
+                await Open(opener, plan, state, box, alarm, job?.Specialist is null ? null : job.Value.Type);
             }
             finally { state.Gate.Release(); }
         }
     }
 
-    // A chest (not a target display) opens in place and keeps standing opened.
-    static bool Stays(Display display) => display.Components.Contains("Chest") && !display.Components.Contains("HeistRewardDisplay");
+    // A chest or target display opens in place and keeps standing opened (the display's "open" clip in
+    // relicdisplay.ao is the smash).
+    static bool Stays(Display display) => display.Components.Contains("Chest");
 
     // Loot appears at the drop_loot event of the chest model's "open" animation (e.g. ScienceChestTier2.ao 0.366 s,
     // HeistSafe.ao 2.309 s); models without one use the ordinary chest delay.
     static double DropDelay(Display display) => !Stays(display) ? 0
         : HeistAnimations.EventMs(display.Model, "open", "drop_loot") is { } ms ? ms / 1000.0 : ChestAnimations.ChestDropDelaySeconds;
 
-    async Task Open(Player p, HeistContractPlan plan, State state, Case box, int alarm)
+    async Task Open(Player p, HeistContractPlan plan, State state, Case box, int alarm, int? overrideType = null)
     {
         var instance = p.Instance;
 
@@ -511,11 +550,11 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                     // A target on the ground is acquired at its pickup (HeistQuest's area tick).
                     if (plan.Quest is not null && claim.Dropped is null) await HeistQuest.Acquired(p, plan);
                 }
-                await UpdateCase(p, plan, box, alarm, true);
-                if (box.Target is null && Stays(box.Display))
+                await UpdateCase(p, plan, box, alarm, true, overrideType);
+                if (Stays(box.Display))
                 {
-                    // Chest.ot: opening_destroys = false. The chest swings open in place (0x01bd, recorded for late
-                    // joiners) and stays opened.
+                    // Chest.ot: opening_destroys = false. The chest swings open (a display smashes) in place
+                    // (0x01bd, recorded for late joiners) and stays opened.
                     await ChestAnimations.Open(p, box.Id);
                     removed = true;
                 }
