@@ -124,8 +124,10 @@ static class HeistTrip
             var ticket = new Dictionary<string, string>();
             var state = SignLayout(p, plan, ticket, null);
             if (!LevelGenerator.ProvidesLayout(HeistTables.HeistPluginId, state)) return null;
+            // The league category is league-wide and already frozen on the player's instance, as in Prepare.
+            int category = p.Instance.LeagueCategory(() => LeagueCategory.None);
             uint seed = ServerLevels.PlayableSeed(area, plan.Seed, level,
-                AreaTransitionCatalog.HashOf(area) is { } hash ? HeistTables.WingAreaStats(hash) : null, 60, [(plugin, state)], hardMode);
+                AreaTransitionCatalog.HashOf(area) is { } hash ? HeistTables.WingAreaStats(hash) : null, category, [(plugin, state)], hardMode);
             if (!Ready(ServerLevels.For(area, seed, level), plan)) return null;
             return ticket;
         }
