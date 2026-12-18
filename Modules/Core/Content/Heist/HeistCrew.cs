@@ -21,39 +21,61 @@ static class HeistCrew
         .Select(r => Stat.Of(ClientTables.Table("Stats")[r.Int("StatsKey")].Text("Id")!))
         .Where(key => key is > 0 and < StatCatalog.FirstServerId).ToHashSet());
 
-    public static HeistLayout.Rogue[] Capture(Player p, HeistContractPlan plan, Dictionary<string, string> ticket)
+    public static HeistLayout.Rogue[] Capture(Player p, HeistContractPlan plan, Dictionary<string, string> ticket) =>
+        Capture(p, plan, ticket, null);
+
+    /// <param name="contract">The contract's own stats; "Rogue Perks are doubled" scales the perks.</param>
+    public static HeistLayout.Rogue[] Capture(Player p, HeistContractPlan plan, Dictionary<string, string> ticket,
+        IReadOnlyDictionary<uint, int>? contract)
     {
         var hired = plan.Wings.SelectMany(w => w.Wing.Crew).Distinct().ToArray();
-        var crew = Capture(p, hired, ticket);
+        var crew = Capture(p, hired, ticket, contract);
         return hired.Select(row => new HeistLayout.Rogue(row, crew.TryGetValue(row, out var stats)
             ? stats.Where(s => s.Value != 0 && WingStats.Value.Contains(s.Key)).OrderBy(s => s.Key).ToDictionary()
             : new Dictionary<uint, int>())).ToArray();
     }
 
-    public static Dictionary<byte, Dictionary<uint, int>> Capture(Player p, IEnumerable<byte> hired, Dictionary<string, string> ticket)
+    public static Dictionary<byte, Dictionary<uint, int>> Capture(Player p, IEnumerable<byte> hired, Dictionary<string, string> ticket) =>
+        Capture(p, hired, ticket, null);
+
+    public static Dictionary<byte, Dictionary<uint, int>> Capture(Player p, IEnumerable<byte> hired, Dictionary<string, string> ticket,
+        IReadOnlyDictionary<uint, int>? contract)
     {
         var crew = new Dictionary<byte, Dictionary<uint, int>>();
         var perks = ClientTables.Table("HeistNPCStats");
+        // As the client (0x141eb3ad0): each perk is scaled, then cut to a whole number. Rogue gear is not.
+        float effect = 1 + (contract?.GetValueOrDefault(Stat.MapHeistNpcPerksEffectPlusPctFinal) ?? 0) / 100f;
         foreach (byte rogue in hired)
         {
             if (rogue >= InstanceHeist.RogueCount) continue;
             var items = ItemsOf(p).Items((byte)(HeistTables.FirstNpcEquipmentRow + rogue));
             var bonus = ItemModStats.Sum(items.Select(i => i.Item), ItemsFor(p).Mods);
             var npc = ClientTables.Table("HeistNPCs")[rogue];
-            int skill = npc.IntOrNull("HeistJobsKey") is int job
-                ? HeistProgress.EffectiveJobLevel(p, HeistProgress.Load(p), rogue, (byte)job) : 0;
+            int skill = PerkLevel(p, rogue, npc.IntOrNull("HeistJobsKey"));
             var keys = npc.Ints("HeistNPCStatsKeys");
             var add = npc.Reals("StatValues");
             var perLevel = npc.Reals("StatValues2");
             for (int i = 0; i < keys.Length; i++)
             {
                 uint stat = (uint)perks[keys[i]].Int("StatsKey") + 1;
-                bonus[stat] = bonus.GetValueOrDefault(stat) + (int)(add[i] + perLevel[i] * skill);
+                bonus[stat] = bonus.GetValueOrDefault(stat) + (int)((add[i] + perLevel[i] * skill) * effect);
             }
             crew[rogue] = bonus;
         }
         ticket[Key] = JsonSerializer.Serialize(crew, Json);
         return crew;
+    }
+
+    // As the client (0x141eb3ad0): a rogue with a main job scales the perk with
+    // that job's level; one without (Huck) uses the highest of its jobs, at least 1.
+    static int PerkLevel(Player p, byte rogue, int? mainJob)
+    {
+        var progress = HeistProgress.Load(p);
+        if (mainJob is int job) return HeistProgress.EffectiveJobLevel(p, progress, rogue, (byte)job);
+        int level = 1;
+        foreach (byte j in HeistTables.Rogues[rogue].Jobs)
+            level = Math.Max(level, HeistProgress.EffectiveJobLevel(p, progress, rogue, j));
+        return level;
     }
 
     public static int Bonus(Player p, HeistContractPlan plan, uint stat, byte? only = null)
@@ -162,17 +184,19 @@ static class HeistCrew
 
     public static float Lockdown(Player p, HeistContractPlan plan) => Countdown(id => Bonus(p, plan, id));
 
+    // Estimated from poewiki ("Heist": "The default time before lockdown is 22
+    // seconds"); HeistConstants holds XP and pricing only. Each contract modifier
+    // adds 4 to 7% through heist_contract_lockdown_timer_+%, so six reach 30 s.
+    internal const float BaseLockdownSeconds = 22;
+
     internal static float Countdown(Func<uint, int> get)
     {
         if (get(Stat.HeistLockdownIsInstant) != 0) return 0;
-        // Calibrated with a single Karst hire (no timer perk). HeistConstants
-        // supplies XP and pricing, but has no base countdown field.
-        const float baseSeconds = 25;
         // Both flat stats use milliseconds. The equipment variants additionally
         // halve their stored value (milliseconds_to_seconds_halved).
         float flat = get(Stat.HeistContractLockdownTimerPlus) / 1000f + get(Stat.HeistContractLockdownTimerPlusHalved) / 2000f;
         float pct = get(Stat.HeistContractLockdownTimerPlusPct) + get(Stat.HeistContractLockdownTimerPlusPctHalved) / 2f;
-        return Math.Clamp((baseSeconds + flat) * (100 + pct) / 100f, 0, 300);
+        return Math.Clamp((BaseLockdownSeconds + flat) * (100 + pct) / 100f, 0, 300);
     }
 
     // Matches the client's hover preview (0x140c95ee0): HeistChests.Weight is the
