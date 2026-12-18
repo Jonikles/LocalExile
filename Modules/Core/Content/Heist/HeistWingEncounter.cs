@@ -123,19 +123,19 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
                 ? encounter.Use(p, target, AreaTime(p), jobRequest: true) : Task.FromResult(false));
         GameEvents.VendorRecipe.Add(id, HeistRewards.SellObjective);
         GameEvents.VendorSaleCompleted.Add(id, HeistRewards.Sold);
-        GameEvents.PlayerDied.Add(id, (p, _) => Forfeit(p, died: true));
+        GameEvents.PlayerDied.Add(id, (p, _) => Forfeit(p, missions, died: true));
         // A failed transfer keeps the same player in the wing. Only a real
         // disconnect or accepted transfer can forfeit an unsecured target.
         GameEvents.PlayerLeaving.Add(id, (p, reason) =>
-            reason == "disconnected" ? Forfeit(p) : Task.CompletedTask);
+            reason == "disconnected" ? Forfeit(p, missions) : Task.CompletedTask);
         GameEvents.TransferResolved.Add(id, (p, _, response) =>
-            response.Ok || p.Closed || p.PendingCharacterSelectExit ? Forfeit(p) : Task.CompletedTask);
+            response.Ok || p.Closed || p.PendingCharacterSelectExit ? Forfeit(p, missions) : Task.CompletedTask);
 
-        static Task Forfeit(Player p, bool died = false)
+        static Task Forfeit(Player p, HeistMissionController missions, bool died = false)
         {
             if (HeistTrip.Current(p) is not { } plan) return Task.CompletedTask;
             var prompt = died && plan.Quest != null ? HeistQuest.RestorePrompt(p) : Task.CompletedTask;
-            bool lost = HeistExtraction.Forfeit(p);
+            bool lost = HeistExtraction.Forfeit(p, died ? HeistExtraction.LockedDown(p, missions) : null);
             return (died || lost) && plan.Quest is null
                 ? HeistContractTracker.RefreshAll(p, plan, includeSelf: died) : prompt;
         }
@@ -186,8 +186,10 @@ sealed class HeistWingEncounter(HeistMissionController missions, byte contractRu
         if (plan is not null)
         {
             await HeistTrinket.Show(p, plan);
-            // HeistEnterContract (0): the crew's first word on reaching the wing.
-            if (p.Instance.SetState($"Heist.voice.enter.{plan.WingIndex}")) await HeistJobs.SayCrew(p, plan, HeistJobs.EnterLine);
+            // HeistEnterContract (0): the crew's first word on reaching the wing, a scene when two or more stand.
+            if (p.Instance.SetState($"Heist.voice.enter.{plan.WingIndex}")
+                && !await HeistExtraction.PlayScene(p, plan, HeistExtraction.EnterScene))
+                await HeistJobs.SayCrew(p, plan, HeistJobs.EnterLine);
         }
         else if (!await HeistExtraction.Collect(p, run))
             await PlayerOf(p).Tell("Make room in your inventory, then use the exit portal to collect your reward.");
