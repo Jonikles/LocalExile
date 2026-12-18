@@ -47,9 +47,10 @@ public sealed class HeistMissionController
         public bool LockdownFinished { get; set; }
         public float LockdownRemaining { get; set; }
         public int LastSentTimerSeconds { get; set; }
-        /// <summary>The area time (<c>AreaTime</c>, seconds) at which the client's countdown reads 00:00. Not saved:
-        /// after a reload it is rebuilt from <see cref="LockdownRemaining"/>.</summary>
-        [System.Text.Json.Serialization.JsonIgnore] public double? LockdownDeadline { get; set; }
+        /// <summary>The real time (<see cref="Now"/>, Unix seconds) at which the client's countdown reads 00:00. Saved,
+        /// so a reload during a pause keeps the time really left; a save without it is rebuilt from
+        /// <see cref="LockdownRemaining"/>.</summary>
+        public double? LockdownDeadline { get; set; }
         /// <summary>The highest alert warning the crew has said (event 5 or 6), so each plays once per wing.</summary>
         public int Warned { get; set; }
 
@@ -90,7 +91,7 @@ public sealed class HeistMissionController
             return sec;
         }
 
-        /// <summary>Runs the countdown up to the area time <paramref name="now"/> against its deadline, so a slow tick
+        /// <summary>Runs the countdown up to the real time <paramref name="now"/> against its deadline, so a slow tick
         /// cannot delay the lockdown; returns updated whole seconds (0 when finished), or null if unchanged.</summary>
         public int? TickLockdownAt(double now)
         {
@@ -132,6 +133,11 @@ public sealed class HeistMissionController
             return null;
         }
     }
+
+    /// <summary>The lockdown's clock, Unix seconds. The client counts its countdown on its UI clock, which neither the
+    /// Escape pause nor a slow area frame stops (retail does not pause it either), so the deadline runs on real time
+    /// and not on <c>AreaTime</c>, which stands still while the area is paused.</summary>
+    public static double Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
 
     public void Clear() => _missions.Clear();
 
@@ -203,30 +209,7 @@ public sealed class HeistMissionController
             await HeistWingEncounter.SendPostCreate(p, p.Instance, afterCreates, InstanceHeist.AlertLevel(alert),
                 $"0x0164 Heist alert level {alert:0.00} (wing {plan?.WingIndex.ToString() ?? "entrance"})");
         // A zero-duration Heist timer tells the HUD to show “Escape the Facility”.
-        if (locked is not null) await Timer(p, locked.SecondsLeft(AreaTime(p)), afterCreates);
-    }
-
-    // The client's countdown runs on its UI clock (0x1404c3ad0: end = seconds + UI clock), which the Escape pause does
-    // not stop, while the deadline stands still with the area clock: hide the timer on pause, resend the time left after.
-    internal void OnPauseChanged(Player player, bool paused)
-    {
-        if (!Current(player) || !HeistTables.IsMissionArea(player.Layout.Id, player.Layout.Hash)
-            || HeistTrip.Current(player) is not { } run) return;
-        var state = HeistTrip.WingAt(player) is { } at ? For(player, at)
-            : run.Wings.Select(w => For(player, w)).FirstOrDefault(w => w.LockdownActive);
-        if (state is { LockdownActive: true }) _ = PauseTimer(player, state, paused);
-    }
-
-    static async Task PauseTimer(Player player, MissionState state, bool paused)
-    {
-        try
-        {
-            await state.Gate.WaitAsync();
-            // Sent under the gate: a lockdown that ends meanwhile sends its hide after this one, never before.
-            try { if (state.LockdownActive) await Timer(player, paused ? 0 : state.Resend(AreaTime(player))); }
-            finally { state.Gate.Release(); }
-        }
-        catch (Exception e) when (e is IOException or ObjectDisposedException) { }
+        if (locked is not null) await Timer(p, locked.SecondsLeft(Now()), afterCreates);
     }
 
     static bool Locked(MissionState? state) => state is { LockdownActive: true } or { LockdownFinished: true };
@@ -248,7 +231,7 @@ public sealed class HeistMissionController
             early = !state.LockdownActive;
             float duration = HeistCrew.Lockdown(player, plan);
             triggered = state.AddAlert(delta, duration);
-            startSeconds = triggered && duration > 0 ? state.Resend(AreaTime(player)) : 0;
+            startSeconds = triggered && duration > 0 ? state.Resend(Now()) : 0;
             // Taking the target bypasses the grace period even during an existing countdown.
             finished = target || triggered && duration == 0;
             if (finished) state.FinishLockdown();
@@ -348,7 +331,8 @@ public sealed class HeistMissionController
         await state.Gate.WaitAsync();
         try
         {
-            double now = AreaTime(player);
+            // While the Escape menu is open OnTick does not run, so a 00 reached then starts the lockdown on resume.
+            double now = Now();
             sec = state.TickLockdownAt(now);
             if (chest && state.LockdownActive)
             {
