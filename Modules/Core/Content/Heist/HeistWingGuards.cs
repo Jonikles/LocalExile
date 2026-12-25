@@ -373,10 +373,7 @@ static partial class HeistWingGuards
         int explosion = skills.EffectRow("GAHeistVinderiTriggeredExplosion");
         MonsterAttack Attack(MonsterKitSkill k, int index)
         {
-            // The skill's own base_stun_duration_+% (Tibbs' and Huck's charge: +200%).
-            int stunDuration = skills.EffectStats(k.Effect, skills.MonsterEffectLevel(k.Effect, level))
-                .FirstOrDefault(s => s.Item1 == Stat.BaseStunDurationPlusPct).Item2;
-            var attack = k.Attack with { SkillId = (ushort)(0x4000 + index), StunDurationIncrease = stunDuration };
+            var attack = k.Attack with { SkillId = (ushort)(0x4000 + index) };
             int damageEffect = k.Effect;
             MonsterAttack? payload = null;
             if (explosion >= 0 && skills.EffectId(k.Effect) == "HeistVinderiMelee")
