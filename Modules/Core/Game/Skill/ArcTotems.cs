@@ -91,6 +91,10 @@ public static partial class Game
         double hitAndAilmentMore = 1, int repeat = 0, bool suspend = false, SpawnedMonster? brandedTarget = null,
         bool extraUnnerveOnHit = false)
     {
+        int suspendedArt = suspend
+            ? SentSkillStat(player, gem.Id, Stat.SkillArtVariation, gem.Effect) ?? SkillArtBase.Variation(SkillsFor(player), gem.Effect,
+                WornSkillArt(player, gem.Gem), SupportedSkill(player, gem.Id).Stats.GetValueOrDefault(Stat.SkillArtVariation))
+            : 0;
         session.Runtime.Schedule(due, () =>
         {
             bool Current() => session.Active && current() && sacrifice.Current;
@@ -106,7 +110,7 @@ public static partial class Game
             uint first = FirstVaalArcTarget(player, aim, now, triggerTarget);
             if (suspend)
                 session.SuspendArcSpell(gem, source, origin, aim, triggerTarget, first != 0 ? sacrifice : null, damageMore,
-                    hitAndAilmentMore, beamChains);
+                    hitAndAilmentMore, beamChains, suspendedArt);
             if (first == 0) return;
             var stats = MergeSkillStats(caster, source.Stats);
             int Get(uint key) => stats.GetValueOrDefault(key);
@@ -291,6 +295,10 @@ public static partial class Game
                 ApplyMonsterBlockedDamageLocked(player, m, blockedPct, damage, chaosDamage, now, allyAt: from, cannotKill: cull.PreventsKill(m, now), byMinion: true, byTotem: totem, skillStats: skill.Stats);
                 return;
             }
+            // Before the hit is applied: its stun can give it Culling Strike.
+            var stun = OwnerStun(player, skill.Effect, m, StunDamage(player, m, damage), mitigated, melee: false,
+                spell: true, crit, caster, skill.Stats).NotThePlayers();
+            cull = StunCullsLocked(ref stun, cull, m, caster, skill.Stats, now, AreaRng(player));
             if (ApplyTypedMonsterHitLocked(player, m, damage, chaosDamage, allyAt: from, cull: cull,
                 critical: crit, breakdown: mitigated) is not { } accepted) return;
             if (ElementalOverloadCritLocked(player, skillId, effect, ownerStats, crit) is { } overload)
@@ -306,13 +314,13 @@ public static partial class Game
                 if (sourceTotem is not null) TotemElementalMapThornsOnHitLocked(player, sourceTotem, id, m, mitigated, Get, crit, now);
             }
             if (mine) LeechPlacedMineHitLocked(player, m, mitigated, spell: true, damage, now, caster, crit, id, takenRules);
-            if (!m.Dead && damage > 0)
+            if (damage > 0)   // a killing hit inflicts its ailments too
             {
                 AilmentsOnHitLocked(player, id, m, mitigated, true, crit, criticalMultiplier, caster, skill.Stats, now, AreaRng(player),
                     attackGains: default, sourceEffect: skill.Effect, sourceSkill: skillId, blind: blind, hitOrigin: from, attackerSize: bodySize,
                     attackerHasReversedStat: false, playerHit: false, poison: RepeatAilment(poison, more),
                     decay: new(totem ? DecayActor.Totem : mine ? DecayActor.Mine : DecayActor.Trap,
-                        totem ? emitter : 0, More: more),
+                        totem ? emitter : 0, More: damageMore),
                     who: totem ? CombatActors.Totem : mine ? CombatActors.Mine : CombatActors.Trap);
                 if ((crit ? ignite.CriticalMax : ignite.Max) > 0)
                     foreach (var packet in IgniteOnHitLocked(player, id, m, RepeatAilment(ignite, more), crit, now, playerIgnite: false) ?? [])
@@ -326,8 +334,6 @@ public static partial class Game
             }
             if (totem) TotemKillLocked(m, accepted.Life);
             else OwnedKillLocked(m, accepted.Life);
-            var stun = OwnerStun(player, skill.Effect, m, damage, mitigated, melee: false,
-                spell: true, crit, caster, skill.Stats, lifeBefore) with { Owner = null };
             CommitAcceptedHitLocked(player, id, m, accepted, damage, now, totem ? "Arc totem" : "placed Arc", playerKill: false,
                 stun: stun, skill: skill.Stats, killerId: emitter);
             if (accepted.Life == 0 && m.Hostile)

@@ -97,7 +97,7 @@ public static partial class Game
     static (int X, int Y) TriggeredTargetAim(Player player, TriggerPayloadContext ctx, double now)
     {
         if (ctx.PreferredTarget != 0 && player.Area.Monsters.TryGetValue(ctx.PreferredTarget, out var target)
-            && target is { Hostile: true, Dead: false, Life: > 0 })
+            && target is { Hostile: true, Dead: false, Life: > 0, NonTargetable: false })
             return target.Walk.Position(now);
         if (ctx.BrandedTarget is { } branded) return branded.Walk.Position(now);
         return ctx.Aim;
@@ -409,7 +409,7 @@ public static partial class Game
             var origin = ctx.BrandOrigin ?? player.Walk.Position(AreaTime(player));
             ctx.Session.ScheduleTimedAreaSpell(ctx.Skill, ctx.Aim, 0, 0, 0xffff, ctx.Current, critical,
                 sacrifice, 1, 0, origin, ctx.AllowDead, extraUnnerveOnHit: ctx.Options.UnnerveOnHit);
-            foreach (var area in SpellCascadeAreas(player, ctx.Skill.Effect, ctx.Gem.Stats, origin, ctx.Aim))
+            foreach (var area in SpellCascadeAreas(player, ctx.Skill.Effect, ctx.Gem.Stats, ctx.Options.CascadeOrigin ?? origin, ctx.Aim))
                 ctx.Session.ScheduleTimedAreaSpell(ctx.Skill, area, 0, 0, 0xffff, ctx.Current, critical,
                     sacrifice, 1, 0, origin, ctx.AllowDead, extraUnnerveOnHit: ctx.Options.UnnerveOnHit);
         };
@@ -436,7 +436,7 @@ public static partial class Game
         {
             Schedule(ctx.Aim);
             var origin = ctx.BrandOrigin ?? ctx.Player.Walk.Position(AreaTime(ctx.Player));
-            foreach (var area in SpellCascadeAreas(ctx.Player, ctx.Skill.Effect, ctx.Gem.Stats, origin, ctx.Aim))
+            foreach (var area in SpellCascadeAreas(ctx.Player, ctx.Skill.Effect, ctx.Gem.Stats, ctx.Options.CascadeOrigin ?? origin, ctx.Aim))
                 Schedule(area);
 
             void Schedule((int X, int Y) at) =>
@@ -504,10 +504,14 @@ public static partial class Game
     {
         var sacrifice = new SacrificeUse(ctx.Player, ctx.SkillId, ctx.Skill.Effect, ctx.Skill.Gem, triggered: true);
         var critical = CaptureSkillCriticalRoll(ctx.Player, ctx.SkillId);
-        return () => ctx.Session.ScheduleSpatialSpell(ctx.Skill,
-            ctx.BrandOrigin ?? ctx.Player.Walk.Position(AreaTime(ctx.Player)), ctx.Aim, 0,
-            ctx.Current, sacrifice, critical, brandedTarget: ctx.BrandedTarget, targetId: ctx.PreferredTarget,
-            allowDead: ctx.AllowDead, extraUnnerveOnHit: ctx.Options.UnnerveOnHit, triggeredOrigin: ctx.BrandOrigin);
+        return () =>
+        {
+            var origin = ctx.BrandOrigin ?? ctx.Player.Walk.Position(AreaTime(ctx.Player));
+            foreach (var area in SpellCascadeAreas(ctx.Player, ctx.Skill.Effect, ctx.Gem.Stats, ctx.Options.CascadeOrigin ?? origin, ctx.Aim).Prepend(ctx.Aim))
+                ctx.Session.ScheduleSpatialSpell(ctx.Skill, origin, area, 0, ctx.Current, sacrifice, critical,
+                    brandedTarget: ctx.BrandedTarget, targetId: area == ctx.Aim ? ctx.PreferredTarget : 0,
+                    allowDead: ctx.AllowDead, extraUnnerveOnHit: ctx.Options.UnnerveOnHit, triggeredOrigin: ctx.BrandOrigin);
+        };
     }
 
     static Action? PrepareDarkBargainRoute(TriggerPayloadContext ctx)
@@ -593,7 +597,7 @@ public static partial class Game
             if (curse.Mark)
             {
                 var nearby = fromPlacement ? player.Area.MonstersNear(aim, 60).Select(p => p.Value) : player.Area.Monsters.Values;
-                var target = nearby.Where(m => m is { Hostile: true, Dead: false, Life: > 0, OwnerId: null }
+                var target = nearby.Where(m => m is { Hostile: true, Dead: false, Life: > 0, OwnerId: null, NonTargetable: false }
                         && (!fromPlacement || Dist(m.Walk.Position(now), aim) <= 60 && !m.Asleep && !m.Invulnerable))
                     .OrderBy(m => Dist(m.Walk.Position(now), aim)).ThenBy(m => m.ObjectId).FirstOrDefault();
                 if (target is not null)
@@ -605,7 +609,7 @@ public static partial class Game
                 int radius = CurseRadius(player, id, false, gem, playerStats);
                 var nearby = fromPlacement ? player.Area.MonstersNear(aim, radius).Select(p => p.Value) : player.Area.Monsters.Values;
                 foreach (var monster in nearby)
-                    if (Dist(monster.Walk.Position(now), aim) <= radius
+                    if (Dist(monster.Walk.Position(now), aim) <= radius && !monster.NonTargetable
                         && (!fromPlacement || monster is { OwnerId: null, Asleep: false, Invulnerable: false }))
                         ApplyCurseLocked(player, monster, id, now, false, gem, playerStats, 0, 1, fromPlacement);
             }

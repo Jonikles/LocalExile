@@ -102,11 +102,22 @@ public static partial class Game
                     hit(new(volley, centre, radius, Math.Max(0, 1 + (double)pattern.StageMore * volley / 100),
                         pattern.CriticalIncrease(volley)));
                     if (pattern.BladeEvery <= 0 || (volley + 1) % pattern.BladeEvery != 0 || pattern.BladeLifetime <= 0
-                        || !Player.Layout.WalkableFor(centre.X, centre.Y, 0)) return;
+                        || !Player.Layout.WalkableFor(centre.X, centre.Y, 0) || Player.Barrier.Contains(centre)) return;
                     var blades = companion
                         ? (companionBladefallBlades ??= new(0, 0, skill) { Ended = true })
                         : (placedBladefallBlades ??= new(0, 0, skill) { Ended = true });
-                    LeaveProjectileBlade(blades, centre, angle, 1, pattern.BladeLimit, due + ProjectileRuntime.Time(pattern.BladeLifetime));
+                    // The volley hits at its centre, but the blade can land anywhere in its footprint.
+                    var landing = centre;
+                    var random = AreaRng(Player);
+                    for (int attempt = 0; attempt < 8; attempt++)
+                    {
+                        var candidate = ScatterPlacedPoint(centre, radius, random, uniform: true);
+                        if (Dist(centre, candidate) > radius || !Player.Layout.WalkableFor(candidate.X, candidate.Y, 0)
+                            || Player.Barrier.Contains(candidate)) continue;
+                        landing = candidate;
+                        break;
+                    }
+                    LeaveProjectileBlade(blades, landing, angle, 1, pattern.BladeLimit, due + ProjectileRuntime.Time(pattern.BladeLifetime));
                 });
             }
             return start + ProjectileRuntime.Time(BladefallVolleyInterval * pattern.Count);
@@ -114,7 +125,7 @@ public static partial class Game
 
         void SuspendBladefall((ushort Id, int Effect, string Name, int Level, int Quality, uint Gem) gem, SupportedGem spell,
             (int X, int Y) from, (int X, int Y) aim, IReadOnlyList<(int X, int Y)> extraAreas, BladefallPattern pattern,
-            double damageMore, double hitAndAilmentMore)
+            double damageMore, double hitAndAilmentMore, int suspendedArt)
         {
             if (pattern.Count <= 0 || SuspendInTimeSourceFor(gem.Effect, spell) is not { } suspension
                 || CaptureSuspendedAreaSpell(gem.Id, spell, area: true, addedChaos: 0) is not { } snapshot) return;
@@ -140,7 +151,7 @@ public static partial class Game
                     ReplayDelayedMirageHit(gem, hit, volley.At, volley.Radius, critical, Current,
                         damageMore * volley.More, hitAndAilmentMore * suspension.More);
                 }
-            });
+            }, art: suspendedArt);
         }
     }
 }

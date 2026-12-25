@@ -28,7 +28,7 @@ public static partial class Game
 
     static bool GolemHasDots(GolemState.Golem golem) =>
         !golem.Monster.Ignites.Idle || !golem.Monster.Bleeds.Idle || !golem.Monster.Poisons.Idle
-        || golem.DeathsOathDps > 0;
+        || golem.DeathsOathDps > 0 || MinionPestilentDots.TryGetValue(golem.Monster, out _);
 
     static void ApplyGuardianDeathsOathLocked(Player player, GolemState.Golem guardian, double now)
     {
@@ -44,6 +44,12 @@ public static partial class Game
         guardian.DeathsOathDps = perMinute / 60d;
         guardian.DeathsOathUntil = now + duration;
         player.Area.Buffs.Set(guardian.Id, new(DeathsOathDebuffRow, guardian.Id, U68: Buff.Seconds(duration)));
+    }
+
+    static void ClearMinionPestilentLocked(Player player, GolemState.Golem minion)
+    {
+        if (MinionPestilentDots.TryGetValue(minion.Monster, out var dot) && MinionPestilentDots.Remove(minion.Monster))
+            EndDot(player, minion.Id, ref dot.Buff, dot.BuffSource);
     }
 
     static void ClearGuardianDeathsOathLocked(Player player, GolemState.Golem guardian)
@@ -220,6 +226,7 @@ public static partial class Game
         bool noBleed = unaffected || effects[Stat.BaseUnaffectedByBleeding] != 0 || effects[Stat.VirtualUnaffectedByBleeding] != 0;
         bool noPoison = unaffected || effects[Stat.BaseUnaffectedByPoison] != 0 || effects[Stat.VirtualUnaffectedByPoison] != 0;
         int fire = m.Ignites.Advance(to, noIgnite ? 0 : fireFactor * supportReduction, 0, out double? fireAt);
+        m.Ignites.TakeDamageSpreadOwner();
         int legion = InfernalLegionSelfDamage(golem, to - from, fireFactor * sharedTaken);
         int blessing = ignoresDots ? 0
             : GuardianBlessingMinionDamage(player, golem, from, to, linkDamageTaken, sharedTaken);
@@ -275,8 +282,7 @@ public static partial class Game
             double nonChaos = 0;
             foreach (var (type, portion) in poisonTypes.Components)
                 if (type != DamageType.Chaos)
-                    nonChaos += raw * portion.Min * MinionGroundDamageTaken(player, golem, type, to)
-                        * companionshipReduction;
+                    nonChaos += raw * portion.Min * MinionGroundDamageTaken(player, golem, type, to);
             poison = WholePoison(chaos, ref golem.PoisonChaosCarry);
             shiftedPoison = WholePoison(nonChaos, ref golem.PoisonNonChaosCarry);
             if (chaos <= 0 && nonChaos <= 0) poisonAt = null;
@@ -289,6 +295,12 @@ public static partial class Game
             double whole = Math.Floor(damage + carry);
             carry = damage + carry - whole;
             return (int)Math.Min(int.MaxValue, whole);
+        }
+        int pestilent = 0;
+        if (MinionPestilentDots.TryGetValue(m, out var dot))
+        {
+            pestilent = dot.Advance(to, m.DamageImmune ? 0 : chaosFactor);
+            if (to >= dot.Until) ClearMinionPestilentLocked(player, golem);
         }
         int whispers = MinionWhispersDamageLocked(player, golem, from, to, chaosFactor);
         int spiritSelfDamage = RagingSpiritSelfDamage(golem, to - from, chaosFactor);
@@ -307,7 +319,7 @@ public static partial class Game
         foreach (double? at in new[] { fireAt, bleedAt, poisonAt })
             if (at is double value && (lastDamageAt is not double last || value > last))
                 lastDamageAt = value;
-        if (legion > 0 || blessing > 0 || whispers > 0 || spiritSelfDamage > 0 || flaskSelfDamage > 0 || affliction > 0) lastDamageAt = to;
+        if (pestilent > 0 || legion > 0 || blessing > 0 || whispers > 0 || spiritSelfDamage > 0 || flaskSelfDamage > 0 || affliction > 0) lastDamageAt = to;
         if (lastDamageAt is double endpoint) golem.ShieldPool.Interrupt(endpoint);
 
         long lifeDamage = 0;
@@ -316,8 +328,8 @@ public static partial class Game
         if (blessing > 0) lifeDamage += golem.ShieldPool.Damage(blessing, bypass: false, to);
         if (bleed > 0) lifeDamage += golem.ShieldPool.Damage(bleed, bypass: false, lastDamageAt!.Value);
         if (shiftedPoison > 0) lifeDamage += golem.ShieldPool.Damage(shiftedPoison, bypass: false, lastDamageAt!.Value);
-        if (oath > 0 || poison > 0 || whispers > 0 || spiritSelfDamage > 0 || flaskSelfDamage > 0)
-            lifeDamage += golem.ShieldPool.Damage(ActorScale.Saturate((long)oath + poison + whispers + spiritSelfDamage + flaskSelfDamage),
+        if (pestilent > 0 || oath > 0 || poison > 0 || whispers > 0 || spiritSelfDamage > 0 || flaskSelfDamage > 0)
+            lifeDamage += golem.ShieldPool.Damage(ActorScale.Saturate((long)oath + pestilent + poison + whispers + spiritSelfDamage + flaskSelfDamage),
                 GolemChaosBypassesEnergyShield(golem), lastDamageAt!.Value);
 
         // Affliction crosses its living explosion threshold even if one tick could drain all remaining Life.
@@ -362,7 +374,9 @@ public static partial class Game
 
     static void UpdateMonsterDotBuffsLocked(Player player, uint id, SpawnedMonster m, double now)
     {
-        if (!m.Ignites.Burning) EndDot(player, id, ref m.Ignites.Buff, m.Ignites.BuffSource);
+        if (!m.Ignites.Burning) EndDotBuffLocked(player, id, m.Ignites);
+        else if (m.Ignites.TryGetStrongestActorSource(now, out uint igniteSource) && igniteSource != m.Ignites.BuffSource)
+            SendDotBuffLocked(player, id, m.Ignites, IgnitedBuffRow, igniteSource, m.Ignites.BuffVisual, now);
         if (!m.Bleeds.Burning) EndDot(player, id, ref m.Bleeds.Buff, m.Bleeds.BuffSource);
         if (!m.Poisons.Poisoned) { EndDot(player, id, ref m.Poisons.Buff, m.Poisons.BuffSource); return; }
         uint source = m.Poisons.BuffSource != 0 ? m.Poisons.BuffSource : player.Id;
@@ -400,6 +414,7 @@ public static partial class Game
 
         int fire = m.Ignites.Advance(to, noIgnite || fireDotImmune ? 0 : fireFactor,
             m.Ignites.HasTakenAsChaos && !noIgnite ? chaosFactor : 0, 0, out int igniteChaos, out double? fireAt);
+        m.Ignites.TakeDamageSpreadOwner();
         int fireNonChaos = Math.Max(0, fire - igniteChaos);
 
         double bleedFactor = ignoresDots ? 0
@@ -516,7 +531,7 @@ public static partial class Game
     /// <summary>Clears all active damaging DoTs and their buff icons on a dead or dismissed companion.</summary>
     public static void ClearCompanionDotsLocked(Player player, uint id, SpawnedMonster m)
     {
-        EndDot(player, id, ref m.Ignites.Buff, m.Ignites.BuffSource);
+        EndDotBuffLocked(player, id, m.Ignites);
         m.Ignites.Clear();
         EndDot(player, id, ref m.Bleeds.Buff, m.Bleeds.BuffSource);
         m.Bleeds.Clear();
@@ -537,6 +552,15 @@ public static partial class Game
         ushort row, uint source, double seconds, ushort stacks = 1) =>
         ShowDot(player, golem.Id, ref shown, ref shownSource, new(row, source, Stacks: stacks, U68: Buff.Seconds(seconds)));
 
+    // Records the timer as SendDotBuffLocked does, so the next tick does not send the buff again.
+    static void ShowGolemIgniteLocked(Player player, GolemState.Golem golem, uint source, double now)
+    {
+        var set = golem.Monster.Ignites;
+        ShowDot(player, golem.Id, ref set.Buff, ref set.BuffSource, new Buff(IgnitedBuffRow, source,
+            U68: Buff.Seconds(set.RemainingBase(now))) { ExpiryRate = set.ExpiryRate });
+        (set.BuffUntil, set.BuffRate, set.BuffVisual) = (set.Until, set.ExpiryRate, null);
+    }
+
     /// <summary>Shows the moved sets once on their new actor, using only their remaining absolute lifetimes.</summary>
     public static void PresentTransferredGolemDotBuffsLocked(Player player, GolemState.Golem golem, double now)
     {
@@ -544,8 +568,7 @@ public static partial class Game
         if (m.Ignites.Until > now)
         {
             uint source = m.Ignites.BuffSource != 0 ? m.Ignites.BuffSource : player.Id;
-            ShowGolemDotBuffLocked(player, golem, ref m.Ignites.Buff, ref m.Ignites.BuffSource, IgnitedBuffRow, source,
-                m.Ignites.Until - now);
+            ShowGolemIgniteLocked(player, golem, source, now);
         }
         if (m.Bleeds.Until > now && LabyrinthTrials.BleedingBuffRow is ushort bleedRow)
         {
@@ -609,25 +632,40 @@ public static partial class Game
     {
         var ignites = golem.Monster.Ignites;
         if (!ignites.Add(now, damagePerSecond, seconds)) return;
+        ignites.SetLastActorSource(attacker);
         if (WatchesItemEvent(golem, GearCondition.BeenIgnited))
             MinionItemEvents.GetOrCreateValue(golem).Record(StatConditions.BeenIgnited, now);
-        ignites.BuffSource = attacker;
-        ShowGolemDotBuffLocked(player, golem, ref ignites.Buff, ref ignites.BuffSource, IgnitedBuffRow, attacker, seconds);
+        uint source = ignites.TryGetStrongestActorSource(now, out uint strongestSource) ? strongestSource : attacker;
+        ShowGolemIgniteLocked(player, golem, source, now);
+    }
+
+    // The Mercenary's damage over time tick (StepCompanionDotsLocked) burns it and takes the buff off.
+    static void AddCompanionIgniteLocked(Player player, uint id, SpawnedMonster companion, uint attacker, double now,
+        double damagePerSecond, double seconds)
+    {
+        var ignites = companion.Ignites;
+        if (!ignites.Add(now, damagePerSecond, seconds)) return;
+        ignites.SetLastActorSource(attacker);
+        // The buff names the source of the ignite that deals the damage.
+        uint source = ignites.TryGetStrongestActorSource(now, out uint strongestSource) ? strongestSource : attacker;
+        SendDotBuffLocked(player, id, ignites, IgnitedBuffRow, source, null, now);
+        if (CompanionEvents.TryGetValue(companion, out var events)) events.Record(StatConditions.BeenIgnited, now);
     }
 
     /// <summary>Applies damaging ailments from an accepted hostile contact to the golem.</summary>
     public static void GolemHostileAilmentsLocked(Player player, GolemState.Golem golem, uint attacker,
         SpawnedMonster source, DamagePacket rolled, bool critical, bool attack, double now, double damagingAilmentFactor = 1,
-        double hitCriticalMultiplier = 1.3) => GolemHostileAilmentsLocked(player, golem, attacker, source, rolled,
+        double hitCriticalMultiplier = 1.3) => AllyHostileAilmentsLocked(player, golem, golem.Monster, attacker, source, rolled,
             critical, attack, now, MergeMonsterModAilments(default, source), damagingAilmentFactor, hitCriticalMultiplier,
             suppressedRecently: MinionBlockRecent(golem.SuppressedAt, now));
 
-    static void GolemHostileAilmentsLocked(Player player, GolemState.Golem golem, uint attacker,
+    // A Mercenary (no golem) takes only the ignite: its hits have no damaging ailments of their own.
+    static void AllyHostileAilmentsLocked(Player player, GolemState.Golem? golem, SpawnedMonster target, uint attacker,
         SpawnedMonster source, DamagePacket rolled, bool critical, bool attack, double now,
         PlayerElementalAilments.HitSettings ailments, double damagingAilmentFactor, double hitCriticalMultiplier,
-        bool spellHit = false, MonsterAttack? skill = null, bool melee = false, bool suppressedRecently = false)
+        bool spellHit = false, MonsterAttack? skill = null, bool melee = false, bool suppressedRecently = false,
+        bool igniteOnly = false)
     {
-        var target = golem.Monster;
         var effects = source.Effects;
         int Skill(uint stat) => ailments.SourceStats?.Invoke(stat) ?? 0;
         int Get(uint stat) => ailments.SourceStat(stat);
@@ -642,7 +680,7 @@ public static partial class Game
         if (Get(Stat.KeystoneElementalOverload) != 0) critical = false;
         if (!critical && Get(Stat.KeystoneAilmentCrit) != 0) return;
         double physical = baseHit[DamageType.Physical].Min;
-        bool elementalImmune = GolemElementalImmune(golem);
+        bool elementalImmune = golem is not null && GolemElementalImmune(golem);
 
         // The hit already carries the source's generic and hit-type damage.
         // Add only ailment modifiers, with critical bonuses in the DoT multiplier.
@@ -704,10 +742,14 @@ public static partial class Game
                 if (seconds > 0)
                 {
                     bool doubled = RandomRolls.Chance(Get(Stat.IgniteDamagePlus100PctFinalChance), 100, random);
-                    AddGolemIgniteLocked(player, golem, attacker, now, ignite.DamagePerSecond * (doubled ? 2 : 1), seconds);
+                    double damagePerSecond = ignite.DamagePerSecond * (doubled ? 2 : 1);
+                    if (golem is not null) AddGolemIgniteLocked(player, golem, attacker, now, damagePerSecond, seconds);
+                    else if (player.Companion is { } companion && ReferenceEquals(companion.Monster, target))
+                        AddCompanionIgniteLocked(player, companion.EntityId, target, attacker, now, damagePerSecond, seconds);
                 }
             }
         }
+        if (igniteOnly || golem is null) return;
 
         int bleedChance = Math.Max(skill?.AlwaysBleedsOnHit == true || Get(Stat.GlobalBleedOnHit) != 0 ? 100 : 0,
             attack ? Get(Stat.BleedOnHitWithAttacksPct) : 0);

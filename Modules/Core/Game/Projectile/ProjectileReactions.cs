@@ -7,7 +7,7 @@ public static partial class Game
     public sealed partial class ProjectileSession
     {
         // A burst can roll charges thousands of times with the same equipped items. Re-read the
-        // immutable inventory snapshot for each event. Transforms, inactive requirements, formula
+        // immutable inventory snapshot for each event. Transforms, manifested weapons, inactive requirements, formula
         // hooks and unarmed passives can change independently of that snapshot.
         sealed record ChargeWeapon(object Equipment, ItemCatalog Catalog, long Revision, object? Rules, WeaponProfile Profile);
         ChargeWeapon? chargeWeapon;
@@ -15,6 +15,7 @@ public static partial class Game
         internal WeaponProfile ChargeWeaponForHit()
         {
             if (Quantities.HasOverrides || GameEvents.ItemExtraMods.Any || CurrentEnergyBlade(Player) is not null
+                || DancingDervishManifested(Player)
                 || InactiveItems.GetValueOrDefault(CharacterName(Player)) is { Count: > 0 })
                 return WeaponProfileFor(Player);
             var items = ItemsOf(Player).EquipmentSnapshot();
@@ -40,7 +41,12 @@ public static partial class Game
 
     // Called synchronously under XP -> combat lock. The outbox contains notifications of committed results.
     public static void CommitProjectileHit(ProjectileSession session, ProjectileDamage contact, SpawnedMonster target,
-        MonsterHit hit, int damage, ProjectileOffense shot, bool critical, StunHit stun)
+        MonsterHit hit, int damage, ProjectileOffense shot, bool critical, StunHit stun) =>
+        CommitProjectileHit(session, contact, target, hit, damage, shot, critical, stun, playerStats: null);
+
+    public static void CommitProjectileHit(ProjectileSession session, ProjectileDamage contact, SpawnedMonster target,
+        MonsterHit hit, int damage, ProjectileOffense shot, bool critical, StunHit stun,
+        IReadOnlyDictionary<uint, int>? playerStats)
     {
         var player = session.Player;
         double now = contact.At / (double)ProjectileRuntime.QuantaPerSecond;
@@ -134,18 +140,19 @@ public static partial class Game
         var charges = ChargesOf(player);
         if (charges.Pending)
         {
-            var final = CharacterPlayerStats(player);
+            var final = playerStats ?? CharacterPlayerStats(player);
             int Get(uint key) => final.GetValueOrDefault(key);
-            charges.Observe(Get);
-            var step = charges.Step(now, Get, session.ChargeWeaponForHit, player.PlayerLife > 0,
-                player.Walk.Moving(now), InTown(player), random);
+            charges.Observe(final, PlayerStatVersion(player, final));
+            var step = charges.StepWithActiveRules(now, Get, session.ChargeWeaponForHit, player.PlayerLife > 0,
+                player.Walk.Moving(now), InTown(player), random, mineDetonatedRecently: false, channelling: false,
+                activeRules: PlayerActiveEffectRulesOf(player));
             foreach (string line in step.Log) Console.WriteLine($"[gateway] {player.Connection.Remote} {line} (projectile hit)");
             ChargeSideEffectsLocked(player, charges, now);
-            if (ChargePresentationPending(charges)) session.PresentCharges();
+            if (ChargePresentationPending(charges)) session.QueueChargePresentation();
             if (step.CountsChanged)
             {
                 player.Pools = PoolsFor(player, player.Pools.Level); player.ApplyMovementSpeed();
-                session.Enqueue(() => SendChargeStats(player, "projectile hit"));
+                session.QueueChargeStats("projectile hit");
             }
         }
     }
@@ -200,16 +207,21 @@ public static partial class Game
         bool playerKill, IReadOnlyDictionary<uint, int>? skillStats, bool meleeKill, uint killerId)
     {
         var player = session.Player;
+        using var statScope = new PlayerStatScope(player);
+        BeginPortTransition(player, id, monster);
+        bool sharedWorldMonster = player.Instance?.World.MonsterOrigins.ContainsKey(id) == true;
         if (player.Area.Owned) player.Area.Delta.DiscardActions(id);
         ClearCorpseRarityLook(player, id, monster);
         double now = at / (double)ProjectileRuntime.QuantaPerSecond;
         var position = monster.Walk.Position(now);
+        monster.RecordRitualTributeAtDeath(player, now);
         if (monster.ShockedAtDeath is null) CaptureLootAilmentsAtDeath(monster, now);
         bool creditedByGravebind = !playerKill && GravebindCreditsKill(player, position, now);
         if (playerKill) RecordVaalDeathFortification(player, monster);
         playerKill |= creditedByGravebind;
         SetStats(player, id, [(Stat.HideMiniLifeBar, 1), (Stat.IsDead, 1)]);
-        var gravebindRecipient = GravebindPartyRecipient(player, id, position, now);
+        var gravebindRecipient = sharedWorldMonster && !creditedByGravebind
+            ? GravebindPartyRecipient(player, id, position, now) : null;
         bool personalKill = playerKill && gravebindRecipient is null;
         // The projectile's lethal hit froze this decision before the output queue can publish it.
         TinctureKillBonus? tinctureKill;
@@ -279,7 +291,7 @@ public static partial class Game
         var killer = PlayerOf(player);
         var modMonster = ModMonster(monster, position);
         var partyShares = PartyExperienceShares(player, position);
-        ShareKill(player, id, monster, variety, position, partyShares, now, gravebindRecipient);
+        ShareKillCore(player, id, monster, variety, position, partyShares, now, gravebindRecipient, sharedWorldMonster);
         if (personalKill)
         {
             WitchbaneOnKill(player, monster, now);
@@ -373,23 +385,22 @@ public static partial class Game
         // Loot rolling is catalogue work (ItemDrops.Roll); doing it under the projectile runtime's Monsters lock held
         // that lock 100-200 ms on a pack kill, and the stat sends and input handlers wait for the same lock. The session's
         // output task runs after it, behind the hits queued with it (EnqueueLater).
-        session.EnqueueLater(() =>
-        {
-            CommitProjectileLoot(session, monster, position, firstBossKill);
-            return Task.CompletedTask;
-        });
+        session.EnqueueLater(() => CommitProjectileLoot(session, monster, position, firstBossKill));
     }
 
-    static void CommitProjectileLoot(ProjectileSession session, SpawnedMonster monster, (int X, int Y) position, bool firstBossKill = false)
+    static async Task CommitProjectileLoot(ProjectileSession session, SpawnedMonster monster, (int X, int Y) position, bool firstBossKill = false)
     {
         var player = session.Player;
         if (!session.Active) return;
         var random = AreaRng(player);
+        bool animate = AnimateMapWeaponDrops(player, monster);
         var stacked = RollKillLoot(player, monster, position, random, firstBossKill, award: true);
         if (stacked.Count == 0) return;
         foreach (var drop in stacked)
         {
             var (x, y) = ScatterDropPosition(player, position, random);
+            if (animate && drop.Type.Components.Contains("Weapon")
+                && await MapStrongboxes.SpawnAnimatedReward(player.Instance, player, drop, (x, y), monster.Level)) continue;
             AddProjectileGroundItem(session, new(x, y, drop.Item));
         }
     }

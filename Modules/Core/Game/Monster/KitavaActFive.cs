@@ -635,6 +635,7 @@ static class KitavaActFive
             if (!rescued.Add(p)) return;
             await Leaving(p);
             await SetQuestFlags(p, [Complete]);
+            await ActivateWaypoint(p, "Sin rescue after Kitava");
             await ClearDock(p);
             var point = p.Layout.Level?.RoomObjects.FirstOrDefault(o => o.Type == "Metadata/Terrain/Act5/Area8/Objects/LandingZone");
             if (point is null) return;
@@ -845,7 +846,7 @@ static class KitavaActFive
                 foreach (var g in p.Golems.All.Values.Concat(p.Reservations.Fighters.Values).Concat(p.Summons.Fighters.Values).ToArray())
                     if (!g.Monster.Dead && Inside(g.Monster.Walk.Position(now)) && struckMinions.Add((p, g.Id))) GolemTakeHitLocked(p, g, id, body, ma, now, area: true);
                 if (p.PlayerLife == 0 || !Inside(p.Walk.Position(now)) || !struckPlayers.Add(p)) return null;
-                outcome = CommitMonsterHitLocked(p, id, body, attack, now, p.Walk.Position(now), (anchor.X, anchor.Y), false, p.NextActionSequence());
+                outcome = CommitMonsterHitLocked(p, id, body, attack, now, p.Walk.Position(now), (anchor.X, anchor.Y), false, p.NextActionSequence(), areaHit: true);
                 return outcome?.HitPacket;
             });
             if (outcome is not null) await PresentMonsterHit(p, id, outcome);

@@ -68,7 +68,7 @@ public static partial class Game
         Add(Stat.MapMinionMovementSpeedPlusPct, Stat.BaseMovementVelocityPlusPct);
     }
 
-    static double MapMinionDamageFactor(Player player)
+    public static double MapMinionDamageFactor(Player player)
     {
         if (MapModsOf(player)?.Get(Stat.MapPlayersMinionDamagePlusPctFinalPerEquippedItem) is not int perItem || perItem == 0) return 1;
         return Math.Max(0, 1 + (double)perItem * ItemsOf(player).EquipmentSnapshot().Count / 100);
@@ -133,13 +133,26 @@ public static partial class Game
     /// in their own subscriber and their areas are not map areas, so they are not counted twice.</summary>
     public static void MapExperience(ExperienceGain gain)
     {
-        int inc = MapModsOf(gain.Player)?.Get(Stat.MapExperienceGainPlusPct) ?? 0;
-        if (inc == 0 || !MapDevices.IsMapArea(gain.Player.Layout.Hash)) return;
-        double scaled = Math.Clamp(gain.Experience * Math.Max(0, 100 + inc) / 100.0, 0, uint.MaxValue);
+        if (!MapDevices.IsMapArea(gain.Player.Layout.Hash)) return;
+        int mapInc = MapModsOf(gain.Player)?.Get(Stat.MapExperienceGainPlusPct) ?? 0;
+        int altarInc = gain.Player.Instance is { } instance ? LootStateOf(instance).AltarExperiencePct : 0;
+        long inc = (long)mapInc + altarInc;
+        if (inc == 0) return;
+        long factor = inc > long.MaxValue - 100 ? long.MaxValue : inc + 100;
+        if (factor <= 0 || gain.Experience == 0)
+        {
+            gain.Experience = 0;
+            return;
+        }
+        UInt128 exact = (UInt128)gain.Experience * (ulong)factor / 100;
+        uint scaled = exact >= uint.MaxValue ? uint.MaxValue : (uint)exact;
         if (Quantities.HasOverrides)
-            scaled = Math.Clamp(Quantities.OfDouble("map_kill_experience_scaled", scaled,
+        {
+            double code = gain.Experience * Math.Max(0.0, 100.0 + inc) / 100.0;
+            scaled = (uint)Math.Clamp(Quantities.OfDouble("map_kill_experience_scaled", code,
                 MapKillExperienceInputs, [gain.Experience, inc], LeagueFor(gain.Player)), 0, uint.MaxValue);
-        gain.Experience = (uint)scaled;
+        }
+        gain.Experience = scaled;
     }
 
     public static Dictionary<uint, int> MapMonsterEffects(MapMods mods) =>
@@ -470,16 +483,18 @@ public static partial class Game
         Random rng, double chanceFactor) => RollMapDropForKill(player, level, rarity, tier, rng, chanceFactor,
             player.Instance is { } instance ? LootStateOf(instance).Equity : null);
 
-    static ItemDrops.Drop? RollMapDropForKill(Player player, int level, MonsterRarity rarity, int tier,
-        Random rng, double chanceFactor, MapDropEquity? equity)
+    /// <summary><paramref name="ownArea"/>: without what mods make of the area's quantity and rarity.</summary>
+    public static ItemDrops.Drop? RollMapDropForKill(Player player, int level, MonsterRarity rarity, int tier,
+        Random rng, double chanceFactor, MapDropEquity? equity, bool ownArea = false)
     {
         var mods = MapModsOf(player);
         var league = LeagueFor(player);
         // Ruthless maps drop far less often; how much is unpublished, so 0.35 is an estimate.
         if (league.HardMode) chanceFactor *= 0.35;
         var instanceLoot = LootStateIfAny(player.Instance);
-        var (areaIiq, effectiveAreaIir) = AreaQuantityRarityPct(player, mods, player.Instance);
-        double effectiveAreaIiqFactor = Math.Max(0, 100 + areaIiq) / 100.0;
+        var (areaIiq, effectiveAreaIir) = ownArea ? OwnAreaQuantityRarityPct(player, mods, player.Instance)
+            : AreaQuantityRarityPct(player, mods, player.Instance);
+        double effectiveAreaIiqFactor = Math.Max(0L, 100L + areaIiq) / 100.0;
         if (mods is not null)
         {
             if (mods.Get(Stat.MapMonsterNoMapDrops) > 0) return null;
@@ -506,6 +521,9 @@ public static partial class Game
                 chanceFactor *= scale;
             }
         }
+        // The campaign's own quantity does not change its map drops, only what a mod makes of it (GameHooks.AreaQuantityRarity).
+        else if (GameHooks.AreaQuantityRarity.Any && OwnAreaQuantityRarityPct(player, mods, player.Instance).Iiq is var own && own != areaIiq)
+            chanceFactor *= effectiveAreaIiqFactor / (own > -100 ? (100L + own) / 100.0 : 1);
         int voidstones = tier > 0 ? System.Numerics.BitOperations.PopCount((uint)SocketedVoidstoneMask(player)) : 0;
         // Completed bonus objectives give map item quantity instead (AtlasProgress.ApplyCompletionQuantity), not tiers.
         int upgrade = mods?.Get(Stat.MapTierBonusPermillage) ?? 0;

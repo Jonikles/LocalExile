@@ -25,7 +25,8 @@ public static partial class Game
         {
             if (!Viewers.Add(viewer)) return;
             foreach (var (at, surface) in Sections)
-                viewer.SetObjectBlocker((uint)surface.Id, at.X, at.Y, FrostWallBlocker, actorOrChest: false);
+                viewer.SetObjectBlocker((uint)surface.Id, at.X, at.Y, FrostWallBlocker, actorOrChest: false,
+                    collisionRadius: null, blocks: null, phased: true);
         }
     }
 
@@ -54,11 +55,11 @@ public static partial class Game
         return null;
     }
 
-    static void PlaceMercenaryFrostWall(Player player, uint id, SpawnedMonster monster, MonsterAttack attack,
+    static void PlaceMonsterFrostWall(Player player, uint id, SpawnedMonster monster, MonsterAttack attack, int effect,
         (int X, int Y) from, (int X, int Y) aim, ushort sequence)
     {
         var area = player.Area;
-        var own = GolemData.Skill(SkillsFor(player), MercenaryFrostWall, monster.Level).Stats;
+        var own = GolemData.Skill(SkillsFor(player), effect, monster.Level).Stats;
         var modifiers = monster.Effects;
         var struck = new HashSet<uint>();
         bool Current() => ReferenceEquals(player.Area, area) && MonsterPresent(player, id, monster);
@@ -66,7 +67,7 @@ public static partial class Game
             && own.GetValueOrDefault(Stat.WallMaximumLength) > 0);
         var session = EncounterProjectiles(player);
         session.ScheduleContact(ProjectileRuntime.Time(AreaTime(player)), Current, () =>
-            session.ReleaseFrostWall(id, MercenaryFrostWall, own, modifiers.Stats, from, aim, Current,
+            session.ReleaseFrostWall(id, effect, own, modifiers.Stats, from, aim, Current,
                 section => _ = HitSection(section), team: 1));
 
         async Task HitSection(FrostWallContact section)
@@ -80,7 +81,7 @@ public static partial class Game
                 await MonsterPeerAreaHit(peer, area, id, monster, attack, section.At, section.Radius, sequence,
                     hitOnce: struck, coverage: Covers, current: Current);
                 if (!push || !struck.Contains(peer.Id) || peer.PlayerUpdatesState is not PlayerUpdatesState updates) continue;
-                await AsPlayer(peer, updates, () => SendWorldRecord(peer, peer.Id, [], "mercenary Frost Wall knockback", atGate: () =>
+                await AsPlayer(peer, updates, () => SendWorldRecord(peer, peer.Id, [], "monster Frost Wall knockback", atGate: () =>
                 {
                     using var mutation = ProjectileMutation(peer, phase: "send");
                     double now = AreaTime(peer);
@@ -235,7 +236,8 @@ public static partial class Game
                     wall.Sections.Add((at, surface));
                     foreach (var viewer in wall.Viewers)
                         if (!viewer.Closed && !viewer.LeavingArea && ReferenceEquals(viewer.Area, area))
-                            viewer.SetObjectBlocker(id, at.X, at.Y, FrostWallBlocker, actorOrChest: false);
+                            viewer.SetObjectBlocker(id, at.X, at.Y, FrostWallBlocker, actorOrChest: false,
+                                collisionRadius: null, blocks: null, phased: true);
                 }
 
                 Player.TrackProjectileObject(id);
@@ -307,7 +309,8 @@ public static partial class Game
                     wall.Sections.Add((at, surface));
                     foreach (var viewer in wall.Viewers)
                         if (!viewer.Closed && !viewer.LeavingArea && ReferenceEquals(viewer.Area, area))
-                            viewer.SetObjectBlocker(id, at.X, at.Y, FrostWallBlocker, actorOrChest: false);
+                            viewer.SetObjectBlocker(id, at.X, at.Y, FrostWallBlocker, actorOrChest: false,
+                                collisionRadius: null, blocks: null, phased: true);
                 }
 
                 Player.TrackProjectileObject(id);
@@ -321,7 +324,7 @@ public static partial class Game
 
         void SuspendFrostWall((ushort Id, int Effect, string Name, int Level, int Quality, uint Gem) gem, SupportedGem spell,
             (int X, int Y) from, (int X, int Y) aim, IReadOnlyList<(int X, int Y)> extraAreas, FrostWallPattern pattern,
-            SacrificeUse sacrifice, double hitAndAilmentMore)
+            SacrificeUse sacrifice, double hitAndAilmentMore, int suspendedArt)
         {
             if (SuspendInTimeSourceFor(gem.Effect, spell) is not { } suspension
                 || CaptureSuspendedAreaSpell(gem.Id, spell, area: true, addedChaos: 0) is not { } snapshot)
@@ -345,7 +348,7 @@ public static partial class Game
                             1, hitAndAilmentMore * contact.More * suspension.More,
                             targetFilter: contact.Covers, onDirectHit: contact.Hit)));
                 return Task.FromResult(end);
-            });
+            }, art: suspendedArt);
         }
 
         static void PushFromFrostWall(Player player, SpawnedMonster monster, ProjectileVector section,

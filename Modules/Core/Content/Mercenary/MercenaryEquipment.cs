@@ -346,8 +346,9 @@ public static class MercenaryEquipment
     // with at least one unique. Retail's chances are server-side; these are this server's.
     // They are loot_constants rows (mercenary.gear.*); these literals are the fallbacks.
     const int UniqueChancePct = 3, MagicChancePct = 20, ExclusiveUniqueWeight = 10;
+    // Lash of Retribution is the catalogue name of the belt that the client shows as Binds of Bloody Vengeance.
     static readonly HashSet<string> ExclusiveUniques = new(StringComparer.Ordinal)
-        { "Azadi Crest", "Binds of Bloody Vengeance", "The Ghastly Theatre", "Hand of Heresy", "Howlcrack", "Scornflux" };
+        { "Azadi Crest", "Lash of Retribution", "The Ghastly Theatre", "Hand of Heresy", "Howlcrack", "Scornflux" };
 
     public static List<Worn> Roll(MercenaryTables.Class kind, MercenaryTables.Build build, int level, Random rng,
         bool allUnique, UniqueCatalog uniques, int uniqueChancePlusPct = 0)
@@ -380,9 +381,11 @@ public static class MercenaryEquipment
             uniques.All.Where(d => (!d.EncounterOnly || ExclusiveUniques.Contains(d.Name)) && !d.Corrupted && !d.Mirrored
                 && !MercenaryTables.IsDisabledUnique(d.Name)
                 && Program.Items.Find(d.BaseTypeId) is { } t && (pool.Any(p => p.Row == t.Row)
-                    // A Mercenary-exclusive unique may be on a base outside the general drops (Hand of Heresy's Martyr Gloves).
+                    // A Mercenary-exclusive unique may be on a base outside the general drops (Hand of Heresy's Martyr Gloves,
+                    // Lash of Retribution's Vanguard Belt). Only Armour has Attributes to match.
                     || ExclusiveUniques.Contains(d.Name) && t.ClassRow == row && t.DropLevel <= level
-                        && t.Tags.Any(tag => kind.AttributeTagIds.Contains(tag))))
+                        && (!t.Components.Contains("Armour") || kind.AttributeTagIds.Count == 0
+                            || t.Tags.Any(tag => kind.AttributeTagIds.Contains(tag)))))
             .OrderBy(d => d.Name, StringComparer.Ordinal).ToList();
 
         // An Infamous Mercenary wears at least one unique: choose from non-Body slots that have eligible uniques at this
@@ -1117,6 +1120,44 @@ public static class MercenaryEquipment
         AddPerLevel(Stat.BasePhysicalDamagePctToConvertToChaosPerLevel, Stat.BasePhysicalDamagePctToConvertToChaos);
     }
 
+    internal static WeaponHand? DuelWeapon(SkillCatalog catalog, IReadOnlyList<Worn> equipment, byte level)
+    {
+        var loadout = ApplyEquipmentMods([], ToInventoryItems(equipment), Presence.None, duel: true);
+        WeaponHand? offHand = null;
+        foreach (var worn in equipment)
+            if (worn.Slot is MercenaryGear.MainHand or MercenaryGear.OffHand
+                && Program.Items.ByHash(worn.Item.TypeHash) is { } basis
+                && BuildWeaponHand(catalog, worn.Item, basis, loadout.Hands, loadout.Flags, level) is { } hand)
+            {
+                if (worn.Slot == MercenaryGear.MainHand) return hand;
+                offHand = hand;
+            }
+        return offHand;
+    }
+
+    static WeaponHand? BuildWeaponHand(SkillCatalog skillCatalog, Item item, ItemCatalog.BaseType bt,
+        ConditionalHandSlots hands, IReadOnlyDictionary<string, bool> flags, byte mercLevel)
+    {
+        if (skillCatalog.WeaponBase(bt.Row) is not var (ms, min, max, range)) return null;
+        var hand = new StatConditions.Subject(Value: key => hands.Value(item, key), Flags: flags);
+        var calc = ItemWeaponStats.Calculate(item, (ms, min, max, range), Program.Items.Mods, hand, Stats.Has, mercLevel);
+        var local = SupportedAttackDamage.WeaponSources(item, Program.Items.Mods, hand, Stats.Has);
+        if (hands.Value(item, "in_off_hand") != 1)
+            local.Remove(Stat.LocalChillOnHitMsIfInOffHand);
+        int baseCrit = AddedBaseCriticalStrike.LocalWeaponChance(
+            Program.Items.WeaponCritical(bt),
+            local.GetValueOrDefault(Stat.LocalCriticalStrikeChance),
+            local.GetValueOrDefault(Stat.LocalCriticalStrikeChancePlusPct),
+            local.GetValueOrDefault(Stat.LocalWeaponCritChanceIs100) != 0);
+        if (baseCrit <= 0) baseCrit = MonsterModEffects.DefaultBaseCriticalChance;
+        int effRange = Math.Max(1, range + local.GetValueOrDefault(Stat.LocalWeaponRangePlus));
+        bool isBow = string.Equals(bt.Class, "Bow", StringComparison.OrdinalIgnoreCase);
+        bool isWand = string.Equals(bt.Class, "Wand", StringComparison.OrdinalIgnoreCase);
+        bool isTwoHand = TwoHandClasses.Contains(bt.Class);
+        return new WeaponHand(calc.Damage, calc.AttackMs, baseCrit, effRange, bt.Class,
+            isBow, isWand, IsMelee: !isBow && !isWand, isTwoHand) { LocalStats = local };
+    }
+
     internal static ComputedStats ComputeEquipped(Player player, MercenaryTables.Class kind, MercenaryTables.Build build,
         byte mercLevel, byte areaLevel, IReadOnlyList<InventoryItem> items, bool isPermanent,
         IReadOnlyList<MercenaryTables.RolledSkill>? skills, IReadOnlyDictionary<uint, int>? receivedAuras,
@@ -1155,27 +1196,6 @@ public static class MercenaryEquipment
         int squirmingTerrorWorms = 0;
         var skillCatalog = SkillsFor(player);
 
-        WeaponHand? BuildWeaponHand(Item item, ItemCatalog.BaseType bt)
-        {
-            if (skillCatalog.WeaponBase(bt.Row) is not var (ms, min, max, range)) return null;
-            var hand = new StatConditions.Subject(Value: key => hands.Value(item, key), Flags: flags);
-            var calc = ItemWeaponStats.Calculate(item, (ms, min, max, range), Program.Items.Mods, hand, Stats.Has, mercLevel);
-            var local = SupportedAttackDamage.WeaponSources(item, Program.Items.Mods, hand, Stats.Has);
-            if (hands.Value(item, "in_off_hand") != 1)
-                local.Remove(Stat.LocalChillOnHitMsIfInOffHand);
-            int baseCrit = AddedBaseCriticalStrike.LocalWeaponChance(
-                Program.Items.WeaponCritical(bt),
-                local.GetValueOrDefault(Stat.LocalCriticalStrikeChance),
-                local.GetValueOrDefault(Stat.LocalCriticalStrikeChancePlusPct),
-                local.GetValueOrDefault(Stat.LocalWeaponCritChanceIs100) != 0);
-            if (baseCrit <= 0) baseCrit = MonsterModEffects.DefaultBaseCriticalChance;
-            int effRange = Math.Max(1, range + local.GetValueOrDefault(Stat.LocalWeaponRangePlus));
-            bool isBow = string.Equals(bt.Class, "Bow", StringComparison.OrdinalIgnoreCase);
-            bool isWand = string.Equals(bt.Class, "Wand", StringComparison.OrdinalIgnoreCase);
-            bool isTwoHand = TwoHandClasses.Contains(bt.Class);
-            return new WeaponHand(calc.Damage, calc.AttackMs, baseCrit, effRange, bt.Class,
-                isBow, isWand, IsMelee: !isBow && !isWand, isTwoHand) { LocalStats = local };
-        }
 
         foreach (var (equipRow, invItem) in equipment)
         {
@@ -1184,13 +1204,13 @@ public static class MercenaryEquipment
 
             if (equipRow == PlayerInventories.Weapon1)
             {
-                mainHand ??= BuildWeaponHand(item, bt);
+                mainHand ??= BuildWeaponHand(skillCatalog, item, bt, hands, flags, mercLevel);
             }
             else if (equipRow == PlayerInventories.Offhand1)
             {
                 if (bt.ClassRow == MercenaryTables.ShieldClassRow) hasShield = true;
                 else if (bt.ClassRow == MercenaryTables.QuiverClassRow) hasQuiver = true;
-                else offHand ??= BuildWeaponHand(item, bt);
+                else offHand ??= BuildWeaponHand(skillCatalog, item, bt, hands, flags, mercLevel);
             }
 
             if (equipRow == PlayerInventories.Boots)
@@ -1204,6 +1224,7 @@ public static class MercenaryEquipment
             if (equipRow == PlayerInventories.Gloves)
                 AddLocalStat(stats, item, Stat.LocalDisplayEnemiesKilledNearbyCountAsBeingKilledByYou);
             AddLocalStat(stats, item, Stat.LocalNearbyEnemiesBasePhysicalDamagePctToConvertToFire);
+            AddLocalStat(stats, item, Stat.LocalDisplayYouGetElementalAilmentsInsteadOfAllies);
             if (!hasActionSpeedFloorAura
                 && ItemModStats.LocalValue(item, Program.Items.Mods, Stat.LocalDisplayNearbyAlliesActionSpeedCannotBeReducedBelowBase) != 0)
                 hasActionSpeedFloorAura = true;

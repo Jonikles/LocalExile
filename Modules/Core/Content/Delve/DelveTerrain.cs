@@ -46,10 +46,7 @@ static class DelveTerrain
         // The client draws its current-position arrow from this origin plus the room's native cell index.
         // Keep every selected corridor cell in chart coordinates; an unrelated serpentine window puts the arrow elsewhere.
         var path = plan.Route.Select(p => (X: p.X - minX, Y: p.Y - minY)).ToList();
-        var terrain = new byte[10 + w * h * 5];
-        terrain[0] = 0x20; terrain[8] = (byte)(w | h << 4);
-        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(terrain.AsSpan(2), (short)minX);
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(terrain.AsSpan(4), (ushort)minY);
+        var cells = new byte[w * h * 5];
         byte previousFeature = mine.LastScene?.DestinationFeature ?? 7;
         byte destination = PickDestination(BiomeFor(mine.Seed, plan.Route[^1]), plan.Depth, previousFeature, random);
         bool breach = false;
@@ -57,7 +54,7 @@ static class DelveTerrain
         var breachRandom = new Random(plan.Id.GetHashCode());
         for (int i = 0; i < path.Count; i++)
         {
-            int at = 10 + (path[i].Y * w + path[i].X) * 5;
+            int at = (path[i].Y * w + path[i].X) * 5;
             byte biome = BiomeFor(mine.Seed, plan.Route[i]);
             // Only the endpoints are checkpoints. Feature zero lets the native generator place dark side rooms.
             byte feature = i == 0 ? previousFeature : i == path.Count - 1 ? destination : (byte)0;
@@ -65,23 +62,104 @@ static class DelveTerrain
             if (biome != 0 && feature == 7) feature = 10;
             // 3.28.0: a Breach room (DelveFeatures 8) sits on the way, one per trip, never on the start or the destination.
             if (i > 0 && i < path.Count - 1 && !breach && BreachRoom(plan.Route[i].Depth, breachRandom)) { feature = BreachFeature; breach = true; }
-            terrain[at] = feature;
-            terrain[at + 1] = (byte)((terrain[at + 1] & 0xf0) | biome);
-            if (i == 0) terrain[at + 4] = 1;
+            cells[at] = feature;
+            cells[at + 1] = (byte)((cells[at + 1] & 0xf0) | biome);
+            if (feature != 0) cells[at + 4] = 1;
             if (i == 0) continue;
             var a = path[i - 1]; var b = path[i];
             int side = b.X > a.X ? 1 : b.X < a.X ? 3 : b.Y > a.Y ? 0 : 2;
             int opposite = (side + 2) % 4, slot = random.Next(1, 3);
-            int before = 10 + (a.Y * w + a.X) * 5;
-            terrain[before + 1] |= (byte)(1 << (side + 4));
-            terrain[at + 1] |= (byte)(1 << (opposite + 4));
-            terrain[before + 2] |= (byte)(slot << (side * 2));
-            terrain[at + 2] |= (byte)((3 - slot) << (opposite * 2));
+            int before = (a.Y * w + a.X) * 5;
+            cells[before + 1] |= (byte)(1 << (side + 4));
+            cells[at + 1] |= (byte)(1 << (opposite + 4));
+            cells[before + 2] |= (byte)(slot << (side * 2));
+            cells[at + 2] |= (byte)((3 - slot) << (opposite * 2));
         }
         uint seed;
         do seed = (uint)random.Next(2, int.MaxValue);
         while (seed is 12 or 13 or 14 or 15 || (mine.SceneSeeds ?? []).Contains(seed));
+        var terrain = InstanceDelve.DelveTerrainData((short)minX, (ushort)minY, w, h, cells, mine.Seed,
+            CompletedBlocks(mine), (plan.From.X, plan.From.Y), (plan.To.X, plan.To.Y));
         return plan with { SceneSeed = seed, Terrain = terrain, DestinationFeature = destination };
+    }
+
+    /// <summary>Completed-block masks for the 0x10 chart preview. The entrance (2,0) is implicitly open, like in
+    /// <see cref="DelveMine.Chart"/>: marking it completed makes the native block disappear.</summary>
+    static IReadOnlyList<InstanceDelve.TerrainChartBlock> CompletedBlocks(DelveMine mine)
+    {
+        var blocks = new Dictionary<(int X, int Y), ulong>();
+        foreach (var p in mine.Opened)
+        {
+            if (p == new DelveMine.Point(2, 0)) continue;
+            var wire = p.Wire;
+            var key = (wire.BlockX, wire.BlockY);
+            blocks[key] = blocks.GetValueOrDefault(key) | (1UL << (wire.CellY * 8 + wire.CellX));
+        }
+        var current = mine.Current.Wire;
+        return [.. blocks
+            .OrderBy(b => Math.Abs((long)b.Key.X - current.BlockX) + Math.Abs((long)b.Key.Y - current.BlockY))
+            .Select(b => new InstanceDelve.TerrainChartBlock((short)b.Key.X, (short)b.Key.Y, b.Value))];
+    }
+
+    /// <summary>The forced initial 5x5 window: cell (2,0) MineEntrance and (2,1) Azurite1_Q connected south/north.</summary>
+    public static byte[] InitialWindow(DelveMine mine)
+    {
+        const int w = 5, h = 5;
+        var cells = new byte[w * h * 5];
+        int At(int x, int y) => (y * w + x) * 5;
+        int a = At(2, 0), b = At(2, 1);
+        cells[a] = 1; cells[a + 1] = 0x10; cells[a + 2] = 0x01; cells[a + 4] = 1; // entrance, south connection/slot 1, IS_NODE
+        cells[b] = 7; cells[b + 1] = 0x40; cells[b + 2] = 0x20; cells[b + 4] = 1; // Azurite1_Q, north reciprocal/slot 2, IS_NODE
+        return InstanceDelve.DelveTerrainData(0, 0, w, h, cells, mine.Seed, CompletedBlocks(mine));
+    }
+
+    /// <summary>Ensures every cell with a non-zero feature has <c>flags &amp; 0x01</c> (<c>IS_NODE</c>) set so
+    /// 2×2 encounter rooms cannot overlap non-feature connector nodes in <c>DelvePlugin::Prepare</c>.
+    /// Returns <paramref name="terrain"/> unchanged when already normalized.</summary>
+    static bool HasUnflaggedFeature(ReadOnlySpan<byte> cells)
+    {
+        for (int i = 0; i < cells.Length; i += 5)
+            if (cells[i] != 0 && (cells[i + 4] & 1) == 0) return true;
+        return false;
+    }
+
+    static void SetFeatureFlags(Span<byte> cells)
+    {
+        for (int i = 0; i < cells.Length; i += 5)
+            if (cells[i] != 0) cells[i + 4] |= 1;
+    }
+
+    public static byte[] NormalizeFeatureFlags(byte[] terrain)
+    {
+        if (!DelveGeneration.TryParseHeader(terrain, out _, out _, out int w, out int h, out int cellsOffset))
+            return terrain;
+        int cellBytes = w * h * 5;
+        if (!HasUnflaggedFeature(terrain.AsSpan(cellsOffset, cellBytes)))
+            return terrain;
+        byte[] copy = (byte[])terrain.Clone();
+        SetFeatureFlags(copy.AsSpan(cellsOffset, cellBytes));
+        return copy;
+    }
+
+    /// <summary>Rebuilds the 0x30 terrain header for <paramref name="mine"/> using the geometry cells from
+    /// <paramref name="terrain"/> so shared cached terrain never replays another account's completed blocks or
+    /// stale pending route endpoints.</summary>
+    public static byte[] ForAccount(byte[] terrain, DelveMine mine, DelveMine.Plan? activePending)
+    {
+        if (!DelveGeneration.TryParseHeader(terrain, out short minX, out ushort minY, out int w, out int h, out int cellsOffset))
+            return terrain;
+        int cellBytes = w * h * 5;
+        ReadOnlySpan<byte> cells = terrain.AsSpan(cellsOffset, cellBytes);
+        byte[]? copy = null;
+        if (HasUnflaggedFeature(cells))
+        {
+            copy = cells.ToArray();
+            SetFeatureFlags(copy);
+            cells = copy;
+        }
+        (int X, int Y)? routeFrom = activePending is { } p ? (p.From.X, p.From.Y) : null;
+        (int X, int Y)? routeTo = activePending is { } p2 ? (p2.To.X, p2.To.Y) : null;
+        return InstanceDelve.DelveTerrainData(minX, minY, w, h, cells, mine.Seed, CompletedBlocks(mine), routeFrom, routeTo);
     }
 
     /// <summary>The client's Breach room feature (<c>DelveFeatures</c> row 8, "Whispering Gallery"): the Breach module places
@@ -154,15 +232,27 @@ static class DelveTerrain
     public static (int X, int Y)? Anchor(byte[] terrain, bool destination)
     {
         if (!DelveGeneration.TryParseHeader(terrain, out _, out _, out int w, out int h, out int cellsOffset)) return null;
+        byte packed = terrain[cellsOffset - (destination ? 3 : 4)];
+        if (packed != 0xff)
+        {
+            int lx = packed & 0x0f, ly = packed >> 4;
+            if (lx < w && ly < h && (terrain[cellsOffset + (ly * w + lx) * 5 + 1] & 0xf0) != 0)
+                return ((4 + lx * 25) * 23, (4 + (h - ly - 1) * 25) * 23);
+        }
+        (int X, int Y)? entrance = null, first = null, last = null, other = null;
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
             {
                 int at = cellsOffset + (y * w + x) * 5;
-                bool start = (terrain[at + 4] & 1) != 0 || terrain[at] == 1;
-                if (System.Numerics.BitOperations.PopCount((uint)(terrain[at + 1] >> 4)) == 1 && start != destination)
-                    return ((4 + x * 25) * 23, (4 + (h - y - 1) * 25) * 23);
+                if (System.Numerics.BitOperations.PopCount((uint)(terrain[at + 1] >> 4)) != 1) continue;
+                var origin = ((4 + x * 25) * 23, (4 + (h - y - 1) * 25) * 23);
+                first ??= origin;
+                last = origin;
+                if (terrain[at] == 1) entrance ??= origin;
+                else other ??= origin;
             }
-        return null;
+        if (entrance is { } start) return destination ? other : start;
+        return destination ? last : first;
     }
 
     /// <summary>Grid cell origin of a chart <paramref name="point"/> inside an already-loaded <paramref name="terrain"/>
@@ -177,6 +267,15 @@ static class DelveTerrain
         return ((4 + lx * 25) * 23, (4 + (h - ly - 1) * 25) * 23);
     }
 
+    /// <summary>The feature byte of the cell at chart <paramref name="point"/> in a terrain window, or 0 outside it.</summary>
+    public static byte FeatureAt(byte[] terrain, DelveMine.Point point)
+    {
+        if (!DelveGeneration.TryParseHeader(terrain, out short minX, out ushort minY, out int w, out int h, out int cellsOffset)) return 0;
+        int lx = point.X - minX, ly = point.Y - minY;
+        if (lx < 0 || lx >= w || ly < 0 || ly >= h) return 0;
+        return terrain[cellsOffset + (ly * w + lx) * 5];
+    }
+
     /// <summary>True when every step of <paramref name="route"/> is already present and reciprocally connected inside
     /// <paramref name="terrain"/>, allowing a consecutive run without reloading the instance.</summary>
     public static bool ContainsConnectedRoute(byte[] terrain, IReadOnlyList<DelveMine.Point> route)
@@ -185,6 +284,8 @@ static class DelveTerrain
         for (int i = 1; i < route.Count; i++)
         {
             var a = route[i - 1]; var b = route[i];
+            long dx = (long)b.X - a.X, dy = (long)b.Y - a.Y;
+            if (Math.Abs(dx) + Math.Abs(dy) != 1) return false;
             int ax = a.X - minX, ay = a.Y - minY, bx = b.X - minX, by = b.Y - minY;
             if (ax < 0 || ax >= w || ay < 0 || ay >= h || bx < 0 || bx >= w || by < 0 || by >= h) return false;
             int side = b.X > a.X ? 1 : b.X < a.X ? 3 : b.Y > a.Y ? 0 : 2;
@@ -206,16 +307,18 @@ static class DelveTerrain
         bool vertical = direction is 2 or 4, reverse = direction is 4 or 5;
         byte outward = direction switch { 2 => 0x10, 3 => 0x20, 4 => 0x40, _ => 0x80 };
         byte inward = direction switch { 2 => 0x40, 3 => 0x80, 4 => 0x10, _ => 0x20 };
-        byte[] terrain = [0x20, 0, 0, 0, 0, 0, 0, 0, vertical ? (byte)0x21 : (byte)0x12, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        int start = reverse ? 15 : 10, end = reverse ? 10 : 15;
-        terrain[start] = 7; terrain[start + 1] = outward; terrain[start + 4] = 1; // completed checkpoint
-        terrain[end] = 7; terrain[end + 1] = inward;
+        int w = vertical ? 1 : 2, h = vertical ? 2 : 1;
+        byte[] cells = new byte[w * h * 5];
+        int start = (reverse ? 1 : 0) * 5, end = (reverse ? 0 : 1) * 5;
+        cells[start] = 7; cells[start + 1] = outward; cells[start + 4] = 1; // IS_NODE
+        cells[end] = 7; cells[end + 1] = inward; cells[end + 4] = 1;        // IS_NODE
         // Each side's 2-bit portal slot is measured from its own corner. Opposite sides need complementary
         // slots (1 + 2 = 3); zero on both sides produces disconnected terrain despite reciprocal connection bits.
-        terrain[start + 2] = direction switch { 2 => 1, 3 => 4, 4 => 0x20, _ => 0x80 };
-        terrain[end + 2] = direction switch { 2 => 0x20, 3 => 0x80, 4 => 1, _ => 4 };
-        return terrain;
+        cells[start + 2] = direction switch { 2 => 1, 3 => 4, 4 => 0x20, _ => 0x80 };
+        cells[end + 2] = direction switch { 2 => 0x20, 3 => 0x80, 4 => 1, _ => 4 };
+        (int X, int Y) from = direction switch { 4 => (0, 1), 5 => (1, 0), _ => (0, 0) };
+        (int X, int Y) to = direction switch { 2 => (0, 1), 3 => (1, 0), _ => (0, 0) };
+        return InstanceDelve.DelveTerrainData(0, 0, w, h, cells, seed, routeFrom: from, routeTo: to);
     }
 
     // Native terrain rows run towards -Y; columns run towards +X.

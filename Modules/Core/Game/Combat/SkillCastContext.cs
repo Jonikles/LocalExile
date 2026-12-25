@@ -84,6 +84,7 @@ public static partial class Game
         public IncinerateWave? IncinerateWave { get; init; }
         public FrostboltNovaUse? FrostboltNova { get; init; }
         public IReadOnlyList<(int X, int Y)>? SuspendExtraAreas { get; init; }
+        public int? RingArt { get; init; }
         public SuspendedAreaSpell? SuspendedSpell { get; init; }
 
         // Hit callbacks & scheduled projectile session
@@ -108,6 +109,7 @@ public static partial class Game
         public ushort Sequence { get; init; }
         public ushort Flags { get; init; }
         public byte ChannelActionByte { get; init; }
+        public byte FeedbackDerived { get; init; }
         public int? ActionToken { get; init; }
         public CooldownUseTicket? CooldownUse { get; init; }
         public bool Immediate { get; init; }
@@ -145,6 +147,7 @@ public static partial class Game
     sealed class AreaSweepSnapshot
     {
         public required IReadOnlyDictionary<uint, int> PlayerStats { get; init; }
+        public long PlayerStatsVersion { get; init; } = -1L;
         public required Func<uint, int> PlayerGet { get; init; }
         public required Func<uint, int> SkillGet { get; init; }
         public double AilmentArea { get; init; } = 1;
@@ -301,6 +304,7 @@ public static partial class Game
         public SupportedGem AdmittedGem = default!;
         public (uint Id, (int X, int Y) At)? ProxyActor;
         public bool OwnerContact;
+        public int? SuspendedArt;
         public bool LinkedSource;
         public bool MirageProxy;
         public bool PresentAttacker;
@@ -383,6 +387,7 @@ public static partial class Game
         public ((int X, int Y) Player, (int X, int Y) Centre)? Echo;
         public bool ShockConduit;
         public ushort FeedbackSequence;
+        public List<Task>? CritFlasks;   // critical strikes' flask charges still waiting for the flask bar
 
         // Stage 2: Contact Geometry & Target Selection
         public double HitAndAilmentMore;

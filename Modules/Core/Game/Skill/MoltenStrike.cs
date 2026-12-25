@@ -101,14 +101,17 @@ public static partial class Game
     internal const int MercenaryVaalMoltenStrikeEffect = 3731;
     const ushort MoltenStrikeFifthAttackBuffRow = 2353;
 
-    static void ReleaseMercenaryVaalMoltenStrike(Player player, uint id, SpawnedMonster monster, MonsterAttack attack,
+    internal static bool IsMercenaryMoltenStrike(int? effect) => effect is >= 3723 and <= 3725;
+
+    static void ReleaseMercenaryMoltenStrike(Player player, uint id, SpawnedMonster monster, MonsterAttack attack,
         ProjectileVector origin, (int X, int Y) target, double now, ushort sequence)
     {
         if (!MonsterPresent(player, id, monster) || !monster.CanFight(player) || MonsterDamageSuppressed(monster, now)) return;
         var catalog = SkillsFor(player);
         const string metadata = "Metadata/Projectiles/MoltenStrikeChunk";
         if (catalog.Projectile(metadata) is not { } art) return;
-        var own = GolemData.Skill(catalog, MercenaryVaalMoltenStrikeEffect, monster.Level).Stats;
+        if (attack.Effect is not int effect) return;
+        var own = GolemData.Skill(catalog, effect, monster.Level).Stats;
         int Get(uint stat) => own.GetValueOrDefault(stat);
         int count = Math.Max(1, Get(Stat.BaseNumberOfProjectiles));
         int chains = Get(Stat.MoltenStrikeProjectilesChainWhenImpactingGround) == 0 ? 0 : Math.Max(0, Get(Stat.NumberOfChains));
@@ -127,7 +130,10 @@ public static partial class Game
         int seed = AreaRng(player).Next();
         var peers = AreaPlayers(player).Where(peer => ReferenceEquals(peer.Area, area) && monster.CanFight(peer)).ToArray();
         var at = ((int)Math.Round(origin.X), (int)Math.Round(origin.Y));
-        ReleaseMercenaryProjectiles(player, peers, id, monster, attack, projectile, null, at, forward, sequence, use =>
+        var ballAttack = IsMercenaryMoltenStrike(effect)
+            ? attack with { Damage = attack.Damage.Scale(DamageFactor(Get(Stat.ActiveSkillHitAilmentDamageWithProjectilePlusPctFinal))) }
+            : attack;
+        ReleaseMercenaryProjectiles(player, peers, id, monster, ballAttack, projectile, null, at, forward, sequence, use =>
         {
             var random = new Random(seed);
             var targets = new ProjectileVector[use.Profile.Count];
@@ -636,14 +642,12 @@ public static partial class Game
                     hitIgnite = RepeatAilment(hitIgnite, igniteMore);
                 hitIgnite = StunningMeleeIgnite(hitIgnite, stun);
                 int ignitedBleedChance = IgnitedBleedChance(m, now, swingWeapon?.LocalSources);
-                if (m.Life == 0 && hitIgnite.CanIgnite(rolled))
-                    KillIgnitedLocked(player, m, hitIgnite, critical, now, playerStats: playerStats, skillStats: skillStats);
-                if (m.Life > 0 && hitIgnite.CanIgnite(rolled) && IgniteOnHitLocked(player, id, m, hitIgnite, critical, now, attackGains: attackAilmentGains) is { } ignitePackets)
+                if (hitIgnite.CanIgnite(rolled) && IgniteOnHitLocked(player, id, m, hitIgnite, critical, now, attackGains: attackAilmentGains) is { } ignitePackets)
                     (ignited, igniteLog) = (ignitePackets, IgnitedLog(id, m, critical, now));
                 bool physicalHit = rolled[DamageType.Physical].Max > 0;
                 var targetBleed = unholyMultiplier != 1 && (bleed.Max > 0 || bleed.CriticalMax > 0)
                     ? bleed.ScaleDamage(unholyMultiplier) : bleed;
-                if (m.Life > 0 && (physicalHit || CanAggravateBleed(targetBleed, m, now)
+                if (!m.Ailments.Shattered && (physicalHit || CanAggravateBleed(targetBleed, m, now)
                         || totalExertWarcries > 0 && MasteryMechanics.ExertedAggravateChance(playerStats, skillStats) > 0)
                     && BleedOnHitLocked(player, id, m, targetBleed, critical, now, BleedReflected(playerStats), playerOwned: true,
                         playerStats: playerStats, skillStats: skillStats, physicalHit: physicalHit, attackHit: true,
@@ -706,25 +710,39 @@ public static partial class Game
         }
 
         var supportedStats = SupportedSkill(player, skillId).Stats;
-        foreach (var r in results)
+        List<Task>? critFlasks = null;
+        bool unwinding = false;
+        try
         {
-            if (r.Critical) _ = GainFlaskChargesOnCrit(player);
-            if (r.Critical) await MaybeCreateProfaneGround(player, r.Monster.Walk.Position(ProjectileWorldTime(player)));
-            await NotifyMonsterHit(player, r.Id, r.Monster, r.Hit, r.Damage,
-                $"{gem.Name}{(r.Critical ? " (critical)" : "")}{(r.Resistance is null ? "" : $", {r.Resistance}")}",
-                melee: true, sequence: sequence, deaths: deaths, stun: r.Stun);
-            await SendDotBuff(player, r.Ignited, r.IgniteLog);
-            await SendDotBuff(player, r.Bled, r.BleedLog);
-            ChargesOnHit(player, r.Monster, r.Critical, spell: false, gem.Effect, gem.Level, gem.Quality, primary: r.Id == results[0].Id,
-                skillStats: supportedStats);
+            foreach (var r in results)
+            {
+                if (r.Critical) StartCritFlaskCharges(player, ref critFlasks);
+                if (r.Critical) await MaybeCreateProfaneGround(player, r.Monster.Walk.Position(ProjectileWorldTime(player)));
+                await NotifyMonsterHit(player, r.Id, r.Monster, r.Hit, r.Damage,
+                    $"{gem.Name}{(r.Critical ? " (critical)" : "")}{(r.Resistance is null ? "" : $", {r.Resistance}")}",
+                    melee: true, sequence: sequence, deaths: deaths, stun: r.Stun);
+                await SendDotBuff(player, r.Ignited, r.IgniteLog);
+                await SendDotBuff(player, r.Bled, r.BleedLog);
+                ChargesOnHit(player, r.Monster, r.Critical, spell: false, gem.Effect, gem.Level, gem.Quality, primary: r.Id == results[0].Id,
+                    skillStats: supportedStats);
+            }
+            if (reflected.Count > 0 && playerStats is not null)
+                using (ProjectileMutation(player)) ReflectAilmentsLocked(player, reflected, ProjectileWorldTime(player), playerStats, AreaRng(player));
+            foreach (var (deadId, dead) in deaths)
+                await MonsterKilled(player, deadId, dead, byMinion: false, byHit: true, skillStats: supportedStats, meleeKill: true);
+            string contactNote = contactClip is null ? "the attack1 fallback" : contactClip;
+            Console.WriteLine($"[gateway] {player.Connection.Remote} skill 0x{skillId:x4} {gem.Name}: melee hit {hitTargets}/{totalTargets} monster(s), "
+                + $"launched {emitted} molten projectile(s), contact {contactFraction:0.###} of the attack ({contactNote}) (t={AreaTime(player):0.000})");
         }
-        if (reflected.Count > 0 && playerStats is not null)
-            using (ProjectileMutation(player)) ReflectAilmentsLocked(player, reflected, ProjectileWorldTime(player), playerStats, AreaRng(player));
-        foreach (var (deadId, dead) in deaths)
-            await MonsterKilled(player, deadId, dead, byMinion: false, byHit: true, skillStats: supportedStats, meleeKill: true);
-        string contactNote = contactClip is null ? "the attack1 fallback" : contactClip;
-        Console.WriteLine($"[gateway] {player.Connection.Remote} skill 0x{skillId:x4} {gem.Name}: melee hit {hitTargets}/{totalTargets} monster(s), "
-            + $"launched {emitted} molten projectile(s), contact {contactFraction:0.###} of the attack ({contactNote}) (t={AreaTime(player):0.000})");
+        catch
+        {
+            unwinding = true;
+            throw;
+        }
+        finally
+        {
+            await AwaitCritFlasksAsync(critFlasks, unwinding);
+        }
     }
 
     /// <summary>Distributes and releases Molten Strike's balls across struck targets. Call in the area's frame.</summary>
@@ -743,13 +761,13 @@ public static partial class Game
         (int X, int Y) playerAt, (int X, int Y) aim, SkillCriticalRoll criticalRoll, ushort sequence,
         uint repeatsLeft, double releaseDelay, double repeatMore, IReadOnlyList<ProjectileVector> hitOrigins,
         Random random, bool fifthAttack, bool cryExerted, int otherWarcryExertions,
-        int? rallyingDamage, bool ancestralExerted, AttackHand? weaponHand = null)
+        int? rallyingDamage, bool ancestralExerted, AttackHand? weaponHand = null, ProjectileUse? prepared = null)
     {
         if (hitOrigins.Count == 0) return 0;
         ProjectileUse baseUse;
         try
         {
-            baseUse = CaptureGemProjectile(player, session, skillId, gem, aim, criticalRoll, weaponHand: weaponHand, sequence: sequence,
+            baseUse = prepared ?? CaptureGemProjectile(player, session, skillId, gem, aim, criticalRoll, weaponHand: weaponHand, sequence: sequence,
                 repeatsLeft: repeatsLeft, releaseDelay: releaseDelay, cryExerted: cryExerted,
                 otherWarcryExertions: otherWarcryExertions, rallyingDamage: rallyingDamage, ancestralExerted: ancestralExerted);
         }
@@ -770,13 +788,10 @@ public static partial class Game
         {
             int fifthExtra = Math.Max(0, Merged(Stat.MoltenStrikeEvery5thAttackFireXAdditionalProjectiles));
             int fifthMorePct = Merged(Stat.MoltenStrikeEvery5thAttackProjectilesDamagePlusPctFinal);
-            totalCount += fifthExtra;
+            if (Merged(Stat.MaximumNumberOfProjectilesToFireIs1) == 0) totalCount += fifthExtra;
             if (fifthMorePct != 0) damageScale *= Math.Max(0, 1 + fifthMorePct / 100.0);
         }
-        if (damageScale != 1)
-            shot = shot with { Hit = shot.Hit.Scale(damageScale), AreaHit = shot.AreaHit?.Scale(damageScale),
-                Ignite = RepeatAilment(shot.Ignite, damageScale), Bleed = RepeatAilment(shot.Bleed, damageScale),
-                Poison = RepeatAilment(shot.Poison, damageScale) };
+        shot = shot.ScaleHitAndAilmentDamage(damageScale);
 
         var areaStats = SkillAreaStats(player, own, gem.Effect);
         int AreaGet(uint name) => name == SkillArea.BaseIncreased
@@ -796,7 +811,7 @@ public static partial class Game
         int launched = 0;
         for (int t = 0; t < hitOrigins.Count; t++)
         {
-            int count = counts[t];
+            int count = Math.Min(counts[t], ProjectileLimits.Count); // the fifth attack adds to a count that may be at the limit
             if (count <= 0) continue;
             var origin = hitOrigins[t];
             var forward = origin - playerVec;

@@ -16,14 +16,27 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Liantra empowers Bazur in Tower, enabling his stronger melee attack, hook and levitating slam.
 - The Master of the Blade channels and releases Blade Flurry in Strand.
 - Shavronne summons a spectral Brutus slam in Cells.
+- Garukhan's and Shavronne's roaming tornadoes move at the speed the client tables give their skill
 - Jeinei uses Blink Arrow, Mirror Arrow and a clone trap in Iceberg.
 - Ordinary melee with resolved clip metadata follows native timing ([11](../docs/protocol/11-skills.md) §6).
 - Encounter phases and landings: Vinktar staff, Silo sawblade and Matriarch mortar.
 - Lioneye marks siege strikes with flares, Napuatzi's pulse contracts, and Erebix fires four orb patterns.
 - Breaker Toruul's spectral hammers return to their caster ([11](../docs/protocol/11-skills.md)).
 - Every monster's Orb of Storms stands, charges from its caster's lightning skills and strikes whoever is in range
-  ([11](../docs/protocol/11-skills.md)).
+  ([11](../docs/protocol/11-skills.md)); a cloud whose skill lacks `storm_cloud_destroy_when_caster_dies` (e.g.
+  Bearded Skycaller's) keeps striking after its caster dies, until its time ends.
 - A monster's landed Static Strike discharges around it when its time is over (`MonsterStaticStrike.cs`).
+- Every monster's Ice Spear changes to its second form on the way, which pierces and has its own damage
+  (`IceSpear.cs`).
+- Infernal and Rime Sentinels place three novas around their target with each swing, at the contacts of the clip
+  (`MonsterCascades.cs`).
+- The Sanguine Siren sends a line of blood bursts towards her target (`MonsterCascades.cs`, as the Sewer Goliath).
+- A leap slam leaves its burning ground or caustic cloud where it lands, also after a miss (`LeaveLeapSlamGround`).
+- Simi, the Nature Touched, summons the Aspects of Simi (`MonsterMinions.cs`).
+- The Goddess of Purity, Asphyxia and the Torrent of Fear summon Pure Water elementals, the Mother of the Hive and the
+  Mutated Winterclaw sand spitters, as many as their skills say (`MonsterMinions.cs`).
+- A hit that a monster lays over an area is area damage for the player's defences, whether or not its skill names a
+  radius (`CommitMonsterHitLocked`).
 - Monsters belong to the area instance: re-entering it finds the living ones where they were, with their damage, and
   the dead stay dead; a new instance gets fresh packs.
   Code: `InstanceStore.cs`, `PopulateArea`, Gateway.
@@ -89,6 +102,10 @@ Part of [Status](../Status.md); what to build next in this area is in
   experience like other monsters.
   The ones the client shows targetable while they wait (Tide Striders, Blood Elementals …) can be hit and rise when
   hit; unique bosses keep their own entrance state.
+  Falling bears (Plummeting Ursa, Tunnelfiend, Woods Ursa, Farric Ursa …) wait in their tree in the same way, and
+  fall when a player comes within range or hits them; they land on the player only when their falling skill's
+  stats carry `drop_bear_fall_on_target` (3764/3765), else where they waited (spec: Spectral Ursa, Boss minion,
+  Delve).
   Their packs are placed again (The Coast's `Act1-SandspitterEmerge`, the Mud Flats' `Act1-ZombieMiredEmerge`);
   an instance keeps buried ones buried and risen ones risen.
   Verified live 2026-10-25 (`/spawn_mob` Gravel Eater, packs on The Coast, the Mud Flats, the Twilight Strand, and
@@ -124,7 +141,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   physical reduction, block, evasion, critical strikes and regeneration act on the server (each checked live); the
   instance keeps them.
   Only the 37 mods the server can honour roll; the other 74 are listed in [14](../docs/protocol/14-monster-packs.md)
-  §5. Monster species mods, ES/armour/evasion/accuracy/crit/ailment thresholds, pack aggro and leash also apply.
+  §5. Monster species mods, base armour from GameConstants `MonsterDamageReductionImprovement` (level 84: 41,326, not
+  the DefaultMonsterStats Armour column), ES/evasion/accuracy/crit/ailment thresholds, pack aggro and leash also apply.
   Code: `MonsterMods.cs`, `Modules/Core/Game/Monster/Mods/MonsterMods.cs`, `MagicProperties.cs`.
   Docs: [14](../docs/protocol/14-monster-packs.md) §5.
 - Monster decisions use 50 ms of elapsed game time, with no catch-up burst after pauses or slow steps.
@@ -180,6 +198,9 @@ Part of [Status](../Status.md); what to build next in this area is in
   Authored casts, phases and bars are unchanged.
   Code: `Modules/Core/Game/Monster/AreaEncounterHost.cs`, `EncounterContract.cs`.
   Docs: [actor-runtime](../docs/refactor/actor-runtime.md), [performance](../docs/dev/performance.md).
+  Gruthkul's Upheaval fissures deal the physical damage of their skill's table row
+  (`DespairBearUpheavalPhysicalDamageToDealPerMinute`, GE 6763, /60 per second);
+  the Earthquake and BearCrack fissures keep the guessed chaos + physical mix (`(min+max)*0.42`).
 - The shared Act 6–10 boss helpers use monster orders in Lockstep and a living viewer if the area runner dies.
   The encounter host logs individual controller failures and continues with the remaining encounters.
 - Monsters fight back: their first granted effect as a non-pathing skill with MonsterVarieties attack time, reach and
@@ -305,8 +326,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   and all Scion Luminary ascendancy passives (`Noble Blood`, `Oath of Fealty`, `Golden Glory`, `Loyal Bodyguard`,
   `Bestowed Knighthood`, `Legendary Arms` + unique-slot nodes).
   Hired companions use independent projectile contacts, timed ground effects and minion offerings.
-  Hostile mercenary kits dispatch staged casts, secondary strikes, per-effect projectiles and placed spells.
-  Timed traps, ground effects, armour-based guards and player-to-player chains use the hostile kit model.
+  Hostile mercenaries use rolled weapons, staged casts, secondary strikes, projectile areas and placed spells.
+  They also handle timed traps, ground contacts, typed aegis pools, armour-based guards and player-to-player chains.
   Hired companions resolve equipment triggers, warcries and timed hits in combat (`MercenaryCompanion.cs`).
   Supports roll 3.29 endgame counts from area level 68 with one tier per support by level.
   Guaranteed campaign zones ignore the level gate with no Rucksack; other encounters carry a 2x2 currency/Trarthan
@@ -384,6 +405,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   kit shaping (`BossKits.ArtShot`, including `ScavengerThrow` variation 0, sibling `ActionType`s, `SkillArtProjectile`
   variant-0 fallback, ahead of the shared-skill borrow); the default attack (`MavenNucleus.Shot`) still has none.
 - `SlaveCatcherNetThrow` (the Slavers' net) leaves Tar ground (-80% movement, 2 s) where each of its three shots ends.
+- Suicide chasers, low-life Incinerators and Hazarat explode on a player or targetable summon, not a decoy or ally
+  ([14](../docs/protocol/14-monster-packs.md)).
 - `mortar_with_ground_effects` and `decelerating_projectile` skills take their projectile from the tables in the
   client's code (by `monster_projectile_variation` and `skill_art_variation`). Only the Slavers' were seen live.
 - Spell-form mortars (`monster_mortar`: Tide Striders) draw their own MonsterMortar row, not `MortarMolten`.
@@ -401,6 +424,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   Corridor walls, meteor mazes, rotating beams and clone volleys run on the area clock.
   Storm radii, projection timing and AI weights remain provisional.
   See [Sirus](../docs/game/sirus.md) and [client actions](../docs/game/sirus-client.md).
+- Daresso's Dream pit waves release Rotten Gladiators with their wave and count them toward gate clearance.
 - Maven arena re-entry, Al-Hezmin's Citadel and Colosseum Daresso's model swaps verified live in 3.29.3d.
 - Act 11 pinnacle bosses (arenas and spawns verified live in 3.29.3d; full AI/combat tuning pending): The Maven (with
   Nucleus and Ruleset 112 memory game), The Infinite Hunger (drown swamp), The Black Star (astral polarity), The Eater
@@ -497,8 +521,12 @@ Part of [Status](../Status.md); what to build next in this area is in
   Casticus summons five ravens, throws a shattering shield and hits with two overlapping Lacerate waves.
   The boss bar turns gold during Avarius's and Innocence's summons, Tukohama's shield and the Brine King's floods.
   Shavronne and Brutus each show their own immunity during the handoff and possession.
-  Avarius and Innocence shield themselves during summons. Active Guardians Maim on hit. Dormant Guardians block
+  Avarius and Innocence shield themselves during summons, play `NPCTextAudio` 1446/1447/1448, and spawn waves at
+  `AvariusTemplarMarker*` placements. Active Guardians Maim on hit. Dormant Guardians block
   Divine Beam and Purging Orb projectiles ([Act 5](../docs/game/campaign/act5.md)).
+  `StatueFingerMageSpawner` statues awaken into Twisted Effigies on approach (`1_5_3`, `1_5_3b`, `1_5_8`, `2_10_2`).
+  Utula (`5770`) plays `NPCTextAudio` 1435/1436, throws `SpectralThrowUtula`, and uses `UtulaRemoteSlam` (6781).
+  Risen Matriarch (`5318`) uses `MatriachFireMortarZombie` (6660); Dishonoured Queen leaves burning ground arrows.
   Tukohama keeps chasing and attacking at half life until the last Protection totem falls, then loses his shield.
   In the Reef, Nessa speaks while Tsoagoth is disguised. His emergence hits before the life bar opens. The
   fight includes both claw sweeps, moving warnings for cold cascades, a slowing Tidal Rush and three floods with a
@@ -582,6 +610,19 @@ Part of [Status](../Status.md); what to build next in this area is in
   `SpawnedMonster.CorpseConsumed` and removed ([11](../docs/protocol/11-skills.md) section 10i).
   Code: `MonsterLifeData.cs`, `MonsterObject`, `MonsterCatalog.cs`, `Modules/Core/Game/Monster/Monsters.cs`, `ot_components.py`.
   Docs: [04](../docs/protocol/04-player-entity.md#44-life-0x141e72890-55-bytes).
+- Wild Hellions leave five seconds of burning ground on death.
+  Neither the living monster nor its spectre casts the ground skill as an attack.
+- The Breach Hellion's Empowering Howl (effects 6261, and its spectre version 6262) carries
+  `empowering_cry_physical_damage_added_as_fire_damage_%` per gem level on the use's own stats.
+  `MonsterSkills.UseOf` adds it to the use's `PhysicalDamagePctToAddAsFire`, so the howler's hits
+  gain that share of their physical damage as extra fire while the buff lives (7.5 s).
+  The same warcry buff also reaches the hostile monsters allied to the howler within its radius (base 60),
+  except warcries whose ActiveSkill is abyssal_cry (effects 4883/4884/4885/4887): it hinders enemies, allies get nothing
+  (LD-4249, fixing LD-4240's branch on PR 2465).
+  A hostile mercenary's Battlemage's Cry (effect 11985) likewise empowers its own hostile allies
+  within the cry's radius.
+  Code: `Modules/Core/Game/Monster/MonsterSkills.cs`, `Modules/Core/Game/Monster/MonsterTemporaryOffence.cs`.
+- 6262 buffs spectre, owner and owner's minions within 60 units (7.5 s). Code: GolemCombat.cs.
 - Player hits on monsters: each one records the time on the monster (`PlayerHitAt`), and the player's death clears it.
   `enemy_life_regeneration_rate_+%_for_4_seconds_on_hit` (Devout of Ryslatha) scales a monster's regeneration for 4 s
   after a hit.

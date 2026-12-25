@@ -46,17 +46,7 @@ public static partial class Game
             double now = ProjectileWorldTime(player);
             if (!DetonateDeadCorpseNearLocked(player, at, StalkingPustuleEffect, now)) return;
 
-            var cooldown = CooldownForSkill(player, skillId);
-            if (cooldown is not null)
-            {
-                if (!TryBeginCooldownUseCore(player, live.Effect, cooldown, instant: true, () => { }, out var ticket,
-                        null, true, null, skillId, null, reserveAttack: false, triggered: true, advanceProjectiles: false,
-                        cooldownAt: now)
-                    || ticket?.TryExecute(player, live.Effect) != true)
-                    return;
-                ticket.CommitNativeUse(player, skillId, synchronizeProgress: true);
-                session.Enqueue(() => SendNativeCooldownRefresh(player));
-            }
+            if (!TryItemTriggerCooldown(player, skillId, live, now)) return;
 
             bool Current() => session.Active && CurrentGameWork && ReferenceEquals(lifetime, CombatLifetime)
                 && player.ProjectileActive(epoch) && !player.Closed && !player.LeavingArea && !player.Paused
@@ -68,7 +58,7 @@ public static partial class Game
             var action = InstanceProtocol.InstantAction(player.Id, skillId, at.X, at.Y,
                 sequence: player.Connection.LockstepClient ? NextLockstepSequence(player) : (ushort)0xffff,
                 flags: player.Connection.LockstepClient ? (ushort)0x101 : (ushort)0, triggered: true);
-            session.Enqueue(() => SendWorldRecord(player, player.Id, action, "0x01ce Stalking Pustule triggered on kill"));
+            PublishItemTrigger(player, session, action, "0x01ce Stalking Pustule triggered on kill");
         });
     }
 
@@ -113,24 +103,28 @@ public static partial class Game
                 || MonsterAsleep(player, id) || Dist(monster.Walk.Position(now), centre) > radius
                 || !MonsterPresent(player, id, monster))
                 continue;
+            // Rolled before the hit is applied: a stun can give that same hit Culling Strike.
+            StunHit stun = default;
             if (ApplyItemHitLocked(player, id, monster, now, playerStats, gem, false, critChance,
                 baseCritMult, criticalRoll, hitRolls, packet, mods, penetration, rng, out int damage,
-                out bool critical, out var resisted, out _, out _, leech, canCull: true) is not { } accepted)
+                out bool critical, out var resisted, out _, out _, leech, canCull: true,
+                beforeHit: (cull, amount, parts, crit) =>
+                {
+                    stun = ItemSkillStun(player, gem, monster, amount, parts, false, crit, playerStats);
+                    return StunCullsLocked(ref stun, cull, monster, playerStats, gem.Stats, now, rng);
+                }) is not { } accepted)
                 continue;
-            if (damage > 0 && accepted.Life > 0 && !accepted.StageStarts
-                && TryPoisonOnHitLocked(player, monster, resisted, spell: true, critical, playerStats,
-                    gem.Stats, poison, now, rng, out _, out _))
-            {
-                player.Area.ActivePoisonMonsters.Add(id);
-                ShowPoisonBuff(player, id, monster, PoisonBuffToShow(player, monster, now));
-            }
+            if (damage > 0 && !accepted.StageStarts)
+                AcceptedHitPoisonLocked(player, id, monster, accepted, resisted, spell: true, critical, playerStats,
+                    gem.Stats, poison, now, rng);
             if (accepted.StageStarts)
             {
                 CommitProjectileBossStage(session, id, monster, session.Runtime.Now);
                 accepted = accepted with { StageStarts = false };
             }
             ChargesOnHit(player, monster, critical, spell: true, criticalUse: criticalRoll, effect: gem.Effect, level: gem.Level, skillStats: gem.Stats);
-            CommitAcceptedHitLocked(player, id, monster, accepted, damage, now, "Stalking Pustule", playerKill: true, skill: gem.Stats);
+            CommitAcceptedHitLocked(player, id, monster, accepted, damage, now, "Stalking Pustule", playerKill: true,
+                skill: gem.Stats, stun: stun);
         }
     }
 }

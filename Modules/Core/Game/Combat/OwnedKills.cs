@@ -45,8 +45,8 @@ public static partial class Game
     static readonly RuleTable<SpawnedMonster, object> GravebindPartyClaims = new();
 
     readonly record struct EquipmentKillSource(uint Host, int Chance);
-    sealed record EquippedLocalKillFlags(PlayerInventories Items, long Mutations, HashSet<uint>? Inactive, long ModsRevision,
-        bool HasGravebind, bool HasCreateFungalGroundOnKill, EquipmentKillSource[] SocketedSpells,
+    sealed record EquippedLocalKillFlags(PlayerInventories Items, long Changes, long GemContent, HashSet<uint>? Inactive, long ModsRevision,
+        object? EnergyBlade, bool HasGravebind, bool HasCreateFungalGroundOnKill, EquipmentKillSource[] SocketedSpells,
         EquipmentKillSource[] ShockedKillSpells, EquipmentKillSource[] BloodRage, EquipmentKillSource? AnimateWeapon,
         bool HasTentacleSmash, bool HasStalkingPustule);
     static readonly RuleTable<Player, EquippedLocalKillFlags> EquippedLocalKillFlagsByPlayer = new();
@@ -54,22 +54,26 @@ public static partial class Game
     static EquippedLocalKillFlags ReadEquippedLocalKillFlags(Player player)
     {
         var items = ItemsOf(player);
-        long mutations = items.Mutations;
+        // Ordinary gem XP and flask charges replace immutable records without changing these flags.
+        // GemContent also catches unsaved equipment and socket edits.
+        long changes = items.Changes, layout = items.GemContent;
         var inactive = InactiveItems.GetValueOrDefault(CharacterName(player));
         var mods = ItemsFor(player).Mods;
         long revision = mods.Revision;
+        // Energy Blade replaces the weapons: their kill mods do not apply while it lasts.
+        var blade = CurrentEnergyBlade(player);
         if (EquippedLocalKillFlagsByPlayer.TryGetValue(player, out var cached)
             && ReferenceEquals(cached.Items, items)
-            && cached.Mutations == mutations
-            && ReferenceEquals(cached.Inactive, inactive)
-            && cached.ModsRevision == revision)
+            && cached.Changes == changes && cached.GemContent == layout
+            && SameInactiveItems(cached.Inactive, inactive)
+            && cached.ModsRevision == revision && ReferenceEquals(cached.EnergyBlade, blade))
             return cached;
 
         bool gravebind = false;
         bool fungalOnKill = false;
         EquipmentKillSource? animateWeapon = null;
         List<EquipmentKillSource>? socketedSpells = null, shockedKillSpells = null, bloodRage = null;
-        foreach (var (row, equipped) in items.EquipmentSnapshot())
+        foreach (var (row, equipped) in EnergyBladeEquipment(player, items.EquipmentSnapshot()))
         {
             if (inactive?.Contains(equipped.Id) == true) continue;
             if (!gravebind && ItemModStats.LocalValue(equipped.Item, mods, Stat.LocalDisplayEnemiesKilledNearbyCountAsBeingKilledByYou) != 0)
@@ -102,10 +106,10 @@ public static partial class Game
             if (grant.EffectId == TentacleSmashEffect) hasTentacleSmash = true;
             else if (grant.EffectId == StalkingPustuleEffect) hasStalkingPustule = true;
         }
-        var computed = new EquippedLocalKillFlags(items, mutations, inactive, revision, gravebind, fungalOnKill,
+        var computed = new EquippedLocalKillFlags(items, changes, layout, inactive, revision, blade, gravebind, fungalOnKill,
             socketedSpells?.ToArray() ?? [], shockedKillSpells?.ToArray() ?? [], bloodRage?.ToArray() ?? [], animateWeapon,
             hasTentacleSmash, hasStalkingPustule);
-        if (items.Mutations == mutations)
+        if (items.Changes == changes && items.GemContent == layout)
             EquippedLocalKillFlagsByPlayer.AddOrUpdate(player, computed);
         return computed;
     }
@@ -131,11 +135,12 @@ public static partial class Game
 
     static Player? GravebindPartyRecipient(Player source, uint id, (int X, int Y) at, double now)
     {
-        if (source.Instance is not { } instance || !instance.World.MonsterOrigins.ContainsKey(id)
-            || GravebindCreditsKill(source, at, now)) return null;
+        if (source.Instance is not { } instance || !instance.World.MonsterOrigins.ContainsKey(id)) return null;
+        var peers = instance.Presence.PlayersExcept(source.Id);
+        if (peers.Length == 0 || GravebindCreditsKill(source, at, now)) return null;
         Player? recipient = null;
         double closest = double.PositiveInfinity;
-        foreach (var other in instance.Presence.PlayersExcept(source.Id))
+        foreach (var other in peers)
         {
             if (other is not { Closed: false, LeavingArea: false, Connection.PlayerSent: true, PlayerLife: > 0 }
                 || !ReferenceEquals(source.Area, other.Area) || HardcoreProgressBlocked(other)) continue;

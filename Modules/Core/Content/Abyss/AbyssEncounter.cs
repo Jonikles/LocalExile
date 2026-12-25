@@ -240,12 +240,12 @@ public sealed partial class AbyssEncounter
 
     static void Rebind(Player player, State state)
     {
-        var used = state.Bodies.Where(b => player.Area.Monsters.ContainsKey(b.Id) || player.Area.DormantMonsters.ContainsKey(b.Id))
+        var used = state.Bodies.Where(b => player.Area.Monsters.ContainsKey(b.Id) || player.Area.DormantRoster.ContainsKey(b.Id))
             .Select(b => b.Id).ToHashSet();
         for (int i = 0; i < state.Bodies.Count; i++)
         {
             var body = state.Bodies[i];
-            if (player.Area.Monsters.ContainsKey(body.Id) || player.Area.DormantMonsters.ContainsKey(body.Id)) continue;
+            if (player.Area.Monsters.ContainsKey(body.Id) || player.Area.DormantRoster.ContainsKey(body.Id)) continue;
             var restored = player.Area.Monsters.FirstOrDefault(p => !used.Contains(p.Key) && p.Value.Variety?.Id == body.Path && !p.Value.Dead
                 && Distance(p.Value.Walk.Position(AreaTime(player)), (body.X, body.Y)) <= 3);
             if (restored.Value is null) continue;
@@ -367,13 +367,7 @@ public sealed partial class AbyssEncounter
     }
 
     /// <summary>The test chance <c>Game_LEAGUE_CHANCES</c> gives the Abyss row, as <see cref="LeagueChances"/> reads it.</summary>
-    public static int? ForcedChance(string? setting)
-    {
-        foreach (var entry in (setting ?? "").Split(',', StringSplitOptions.TrimEntries))
-            if (entry.Split('=') is [var id, var value] && id.Equals("Abyss", StringComparison.OrdinalIgnoreCase) && int.TryParse(value, out int c))
-                return c;
-        return null;
-    }
+    public static int? ForcedChance(string? setting) => LeagueChances.Forced(setting, "Abyss");
 
     // ---- the area ---------------------------------------------------------------------------------------------------------
 
@@ -408,6 +402,13 @@ public sealed partial class AbyssEncounter
             {
                 if (shareMapFamily) mapFamily ??= plan.Family;
                 var state = Begin(player, plan, area.Level, rng);
+                // Reachable here is the undirected eight-neighbour flood with no transition
+                // edges. A pit in the arrival component has exactly the same reachable cells.
+                if (arrival is not null && Reaches(layout.Near(state.PitCell)))
+                {
+                    state.PitReach = arrival;
+                    state.PitReachKnown = true;
+                }
                 state.Final = false;
                 taken.AddRange(plan.Arms.SelectMany(a => a.Cells));
             }
@@ -624,18 +625,37 @@ public sealed partial class AbyssEncounter
     public void Killed(KillContext kill)
     {
         var states = AllOf(kill.Player);
-        if (!states.Any(s => s.Stage == Stage.Arms)) return;
-        var monster = kill.Monster;
-        Soul? soul = MapRunOf(kill.Player) is { Atlas: true } && !monster.NoRewards
-            ? new(monster.Rarity == MonsterRarity.Unique ? MonsterRarity.Rare : monster.Rarity,
-                monster.Mods.Affixes.Select(mod => mod.Hash).ToArray())
-            : null;
-        var host = new HostKill(kill.At, monster.ObjectId, soul);
-        foreach (var state in states.Where(s => s.Stage == Stage.Arms))
+        HostKill? host = null;
+        for (int i = 0; i < states.Count; i++)
         {
+            var state = states[i];
+            // Arm paths are immutable. The next tick still decides which pieces are open and
+            // which arm wins, after all earlier kills in the burst have been processed.
+            if (state.Stage != Stage.Arms || !NearArm(state, kill.At)) continue;
+            if (host is null)
+            {
+                var monster = kill.Monster;
+                Soul? soul = MapRunOf(kill.Player) is { Atlas: true } && !monster.NoRewards
+                    ? new(monster.Rarity == MonsterRarity.Unique ? MonsterRarity.Rare : monster.Rarity,
+                        monster.Mods.Affixes.Select(mod => mod.Hash).ToArray())
+                    : null;
+                host = new HostKill(kill.At, monster.ObjectId, soul);
+            }
             state.Kills.Enqueue(kill.At);
-            state.HostKills.Enqueue(host);
+            state.HostKills.Enqueue(host.Value);
         }
+    }
+
+    static bool NearArm(State state, (int X, int Y) at)
+    {
+        double r = AbyssTables.InfluenceDistance;
+        foreach (var arm in state.Arms)
+            foreach (var cell in arm.Cells)
+            {
+                double dx = at.X - cell.X, dy = at.Y - cell.Y;
+                if (dx * dx + dy * dy <= r * r) return true;
+            }
+        return false;
     }
 
     static void OnKill(State state, HostKill host)
@@ -1509,7 +1529,7 @@ public sealed partial class AbyssEncounter
 
     /// <summary>Whether any of the monsters still stands (a dormant one too).</summary>
     static bool Alive(Player player, IReadOnlyList<uint> ids) =>
-        ids.Any(id => player.Area.Monsters.TryGetValue(id, out var m) && !m.Dead && m.Life > 0 || player.Area.DormantMonsters.ContainsKey(id));
+        ids.Any(id => player.Area.Monsters.TryGetValue(id, out var m) && !m.Dead && m.Life > 0 || player.Area.DormantRoster.ContainsKey(id));
 
     static async Task<uint> Spawn(Player player, State state, string path, MonsterRarity rarity, (int X, int Y) cell, Soul? soul, int consortPriorPits = 0)
     {
@@ -1561,7 +1581,7 @@ public sealed partial class AbyssEncounter
         }
         uint id = await SpawnMonster(player, variety, state.Level, rarity, cell.X, cell.Y,
             mods: inherited, extraMods: new MonsterModSet([], [], new MonsterModEffects(stats)),
-            log: rarity != MonsterRarity.Normal, alone: rarity != MonsterRarity.Normal);
+            log: rarity != MonsterRarity.Normal, alone: rarity != MonsterRarity.Normal, bulk: true);
         // Retail (a 3.30 capture) has every Abyss monster climb out with its Emerge basic action (AbyssTwoBase.ot;
         // abyss_emerge_* clips) aimed at itself, flags 0x0800, and sends it nothing until the clip has played. Retail
         // puts the action in the create; a 3.29 client froze and crashed right after such creates, so the action

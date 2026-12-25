@@ -68,17 +68,15 @@ public static class CharacterVoiceLines
         ["Metadata/Monsters/Dominusdemon/Dominusdemon"] = [("1_3_18_2", "AudioEventKilledDominus")],
 
         // Act 4
-        // Corrupted Piety in Belly 2: a4q1-KilledPiety has no TextAudio rows, whereas a4q1-PietySacrifice
-        // (EventPietySacrifice) has lines for all 7 classes + Goddess; sending it here in the post-kill
-        // GameEvents.Kill step guarantees a separate 0x2bc update after a4q1-KilledPiety.
-        ["Metadata/Monsters/Axis/PietyBeastBoss"] = [("1_4_6_2", "a4q1-PietySacrifice")],
+        // Corrupted Piety in Belly 2 sets a4q1-KilledPiety (which has no TextAudio rows); a4q1-PietySacrifice
+        // (EventPietySacrifice) is granted separately during the Malachai Phase 1 encounter in MalachaiEncounter.cs.
         ["Metadata/Monsters/Maligaro/Maligaro"] = [("1_4_6_3", "AudioEventKilledMaligaro")],
         ["Metadata/Monsters/Shavronne/Shavronne"] = [("1_4_6_3", "AudioEventKilledShavronne")],
         ["Metadata/Monsters/Doedre/Doedre"] = [("1_4_6_3", "AudioEventKilledDoedre")],
 
         // Act 5 & Act 9 side bosses
         ["Metadata/Monsters/MotherOfFlames/MotherOfFlamesBoss"] = [("1_5_3", "KilledMatriarchOriathSquare")],
-        ["Metadata/Monsters/Axis/Cleric/BlackguardClericPureBoss"] = [("1_5_4b", "KilledCatoTorchedCourts")],
+        ["Metadata/Monsters/Axis/Cleric/BlackguardClericPureBossXed"] = [("1_5_4b", "KilledCatoTorchedCourts")],
         ["Metadata/Monsters/Kira/Kira"] = [("2_9_8", "a9q2-KilledKira")],
 
         // Endgame / pinnacle bosses (if not already granted by Atlas unlock flags)
@@ -180,14 +178,15 @@ public static class CharacterVoiceLines
             await GrantAudioFlag(player, flag);
     }
 
-    // Town NPC proximity voice-line triggers (CharacterAudioEvents ApproachEramir / MetSinA6).
+    // Town and hub NPC proximity voice-line triggers (CharacterAudioEvents ApproachLilly / ApproachEramir / MetSinA6).
     static readonly (string AreaId, string NpcId, string Flag)[] NpcProximityTriggers =
     [
+        ("1_5_8", "Metadata/NPC/Act5/Lilly", "a5ApproachLilly"),
         ("2_6_town", "Metadata/NPC/Act6/SinTown", "MetSinA6"),
         ("2_7_town", "Metadata/NPC/Act7/Eramir", "A7ApproachEramir"),
     ];
 
-    /// <summary>Grants proximity-triggered town NPC voice-line quest flags (<c>MetSinA6</c>, <c>A7ApproachEramir</c>).</summary>
+    /// <summary>Grants proximity-triggered NPC voice-line quest flags (<c>a5ApproachLilly</c>, <c>MetSinA6</c>, <c>A7ApproachEramir</c>).</summary>
     public static async Task CheckNpcProximity(Player player, (int X, int Y) at)
     {
         if (player.Closed || player.LeavingArea || !player.Connection.PlayerSent) return;

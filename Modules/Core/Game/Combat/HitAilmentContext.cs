@@ -161,6 +161,7 @@ public static partial class Game
         Stat.MeleeKnockback, Stat.StrikeSkillsKnockbackOnMeleeHit,
         Stat.CriticalStrikesAlwaysKnockbackShockedEnemies,
         Stat.KeystoneBarbedTips,
+        Stat.UniqueChinSolCloseRangeKnockback,
     ];
 
     static readonly uint[] HitSummonStats =
@@ -213,16 +214,14 @@ public static partial class Game
     static HitAilmentContext BuildHitAilmentContext(Player player, IReadOnlyDictionary<uint, int> playerStats,
         IReadOnlyDictionary<uint, int>? skillStats, IReadOnlyDictionary<uint, int>? ailmentSkillStats,
         BlindHitInput blind, int weaponWitherChance, bool spell, int sourceSkill, double ailmentArea,
-        bool weaponAllDamageChills, int extraShockChance, string? effectId = null)
+        bool weaponAllDamageChills, int extraShockChance, string? effectId = null, bool secondaryHit = false)
     {
         bool hitRulesListens = EffectRules.Enabled && EffectRules.Listens(player, EffectRules.What.Hit);
         bool inflictRulesListens = EffectRules.Enabled && EffectRules.Listens(player, EffectRules.What.Inflict);
         bool hitEvents = GameEvents.Combat.Any || hitRulesListens;
         bool inflictEvents = GameEvents.Combat.Any || inflictRulesListens;
 
-        var active = CurrentActiveSkills(player);
-        var hexes = active is null ? CaptureSocketedHitHexes(player, null)
-            : (active.HitHexes ??= CaptureSocketedHitHexes(player, active));
+        var hexes = SocketedHitHexes(player);
 
         bool curses = hexes.Length != 0
             || AnyStatNonZero(playerStats, skillStats, ailmentSkillStats, CurseOnHitStats)
@@ -251,8 +250,9 @@ public static partial class Game
             PanelStats.CombinedWithSkill(playerStats, ailmentSkillStats ?? NoSkillStats));
         calculator.Owner = player;
         calculator.Spell = spell;
+        calculator.SecondaryHit = secondaryHit;
         calculator.PlayerAilmentOwned = true;
-        calculator.TinctureWeapon = !spell && playerStats.GetValueOrDefault(Stat.TinctureApplied) != 0;
+        calculator.TinctureWeapon = !spell && !secondaryHit && playerStats.GetValueOrDefault(Stat.TinctureApplied) != 0;
         calculator.WeaponAllDamageChills = weaponAllDamageChills;
         calculator.ExtraShockChance = extraShockChance;
         var galvanic = player.ProjectileRuntime?.GalvanicShockBonus() ?? default;

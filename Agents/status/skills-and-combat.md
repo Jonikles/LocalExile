@@ -5,9 +5,24 @@ Part of [Status](../Status.md); what to build next in this area is in
 
 ## Works (verified with the real client)
 
+- Direct casts of Summon Raging Spirit and Summon Holy Relic use the caster's position.
+  Targeted summons keep their aim.
+- Fresh Raise Zombie and Summon Skeletons minions with a rise clip play it before taking their first action.
+- Kinetic Rain uses the orb's idle animation for each live anomaly.
+- Flame Wall displays fire across its damage segment and removes the patches together.
+- Direct Firestorm casts show the initial meteor and its larger impact.
+- The standard self-cast Orb of Storms places its striking centre 12 cells along the cast direction on open ground.
+  It checks for blocked ground at release and falls back to the starting cell.
+  Leaving the area also clears the orb and its ring for party members who stay.
 - Guardian gear, beast attacks and bow clones use their own hit, charge and ailment state.
 
 - Projectile contacts, trap and mine releases, totem defences and summon bonuses follow their source and timing.
+
+- Dense projectile bursts reuse one player-stat snapshot per contact, coalesce charge presentation per output drain
+  and queue one ordered output item per projectile step; critical-hit Profane Ground rolls enqueue only with
+  Rational Doctrine's chance. Kinetic Blast crit storms no longer fill the output queue and disconnect the client.
+  Conditional item-pool rebuilds clamp mana from the pools' own total inside stat steps, skip it when pools are
+  unchanged, and own-aura repricing resolves each aura's supported gem once using the already-built raw sources.
 
 - Retail combat/buff/stat parity: `0x01b4` zero-clear stat deltas, `0x01b1` change reasons and basis-point reservation,
   `0x01c1` bit-6 replace, live aura metadata and retail `List[]` values on Pride (`[min, max]`) and Molten Shell
@@ -66,8 +81,12 @@ Part of [Status](../Status.md); what to build next in this area is in
 - The Sentinel's shield modifier doubles hits from compatible triggered socketed skills. Triple damage takes precedence.
 - Bonechill increases cold damage taken while its chill lasts. Supported chilling areas remove that bonus on leave.
 - Multistrike reselects targets for the player's repeat swings using the first aim and targets picked earlier.
+  The repeat damage bonus of Lightning Strike and Molten Strike projectiles applies when their hit
+  is resolved on a target.
 - Tawhoa's Felling triggers Tawhoa's Chosen from the active weapon on non-Vaal Slams and Strikes near an enemy.
-  The mirage repeats the attack under the shared trigger cooldown.
+  The mirage approaches its target and repeats the attack under the shared trigger cooldown. Its own
+  position anchors knockback and returning projectiles. Double Strike, the slam waves, the Boneshatter
+  stun pulse and the secondary hits of Elemental Hit and Infernal Blow use skill-specific contacts.
 - The Eternal Apple triggers one warcry from its own sockets when Endurance Charges are lost, with a shared trigger
   delay and each warcry's own cooldown.
 - Mark of Submission applies its socketed Hex to the enemy hit by the wearer.
@@ -118,7 +137,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   ordering, Chaos Golem Maelstrom Wither pause, Frostblink blocker clamping, default-attack crafted triggers, linear
   Journey Tattoo stacking, projectile PlayerHitAt, Blessed Call Consecrated Ground, Hallowing Flame, Gruthkul
   per-player attack slows, Pyroclast Mine exposure debuffs, Rage Vortex storms (including the attached
-  Berserking effect), Hardcore Petrified Blood cleanup,
+  Berserking effect; dynamic hit-rate scaling verified with offline checks only), Hardcore Petrified Blood cleanup,
   overlapping banner selection, Animate Weapon Lingering Blades, tattoo source-lifetime reconciliation, banner/Divine
   Blast object tracking, conditional source_onslaught pool refreshes, solved-equipment weapon conditions (including
   Varunastra axe identity), fixed white-socket Chromatic guards, and peer/return portal arrival checks resolve.
@@ -134,13 +153,18 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Storm Call: each landing sets a marker that strikes when the duration ends and calls down the same caster’s others.
   A normal Storm Call totem places and retires its own markers.
   Docs: [11](../docs/protocol/11-skills.md) Â§9a.
-- Holy Sweep's art: base `skill_art_variation` 2 plus the worn effect's value.
-  Docs: [23](../docs/protocol/23-microtransactions.md) Â§3.
+- Player skill art combines the skill's own variation with the worn effect's offset. Docs: [23](../docs/protocol/23-microtransactions.md) §3.
+- Poisonous Concoction's worn effects select its own art family: the skill carries its GrantedEffects `SkillID` as
+  `skill_behaviour_variation`. Docs: [23](../docs/protocol/23-microtransactions.md).
 - Holy Sweep's area: its swings hit around the player. Docs: [11](../docs/protocol/11-skills.md) Â§9a.
 - Flicker Strike: teleports to a reachable target with varied landing rings, randomized Multistrike repeat targeting,
   bounded obstacle detours, invulnerable target filtering, pre-bypass Frenzy speed, and exact ContactDelay; blocked or
   out-of-range uses are refused and cost nothing.
-  Docs: [11](../docs/protocol/11-skills.md) Â§9a.
+  Each swing checks the area's living monsters in object ID order.
+  Vaal Flicker Strike's cuts grant Rage as they land (live-verified); they use up Impales and the release leaves one
+  (offline checks only).
+  Docs: [11](../docs/protocol/11-skills.md) §9a.
+- Aspect of the Cat's phases follow every duration support and mastery, Swift Affliction included.
 - Cooldown bypass: the accepted skill use spends the required charge together with its cost before the charge changes.
   A cooldown skill otherwise pays its cost when accepted. Docs: [11](../docs/protocol/11-skills.md) Â§9.
 - Fortification from melee hits. Docs: [Fortification](../docs/game/fortification.md).
@@ -234,11 +258,17 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Flask and leech recovery fill the globes smoothly: their rate joins `life/mana_recovery_per_minute` (seen live).
 - Skill tooltips show Reservation: each gem skill sends `mana/life_reservation(_permyriad)` (seen live 2026-12-11).
 - Worn skill effects count from the skill's own art variation (Arc 10, Ice Spear 3): Arc's no longer crash the client.
+  Spark keeps its 20-slot ceiling when variant names are missing. Merged art links retain valid associations.
 - Ordered pool transitions, flat+percent reservations, delayed hits, proxy finishers, and typed `0x01cf`/`0x01d0`
   events ([11](../docs/protocol/11-skills.md)).
 
 ## Partly working
 
+- Lockstep Cyclone/Vaal Cyclone, Flicker/Vaal Flicker, Whirling Blades, Leap Slam, Flame Dash and Static Strike
+  have server timing, repath and deadzone tiers, buff refresh and beam chaining.
+  Held aim reaches release skills before the next frame.
+  Cyclone's repath frame, path through bodies, `StopAfter` reset and end clip, Incinerate channel hold/cut, and
+  Quartz Flask phasing are verified live; the remaining movement skills still need a live check.
 - Server tests cover attack, spell and secondary damage limits after conversion for players, monsters and allies.
   Skill restrictions apply to damage over time from triggered bow skills, minion ground effects and several spells.
   Infernal Legion uses burning modifiers and skips hit-only penalties. Party combat still needs a client check.
@@ -421,8 +451,10 @@ Part of [Status](../Status.md); what to build next in this area is in
   Mine Mastery makes each armed mine raise damage taken and lower damage dealt by enemies near it, up to 10%.
   Elemental Mastery's chance to deal 300% of Physical Damage as a random element rolls on each hit that picks a random
   element (attacks, skill, totem and mirage hits), not on kill explosions or warcries.
-  Mace Mastery gives Culling Strike to stunning hits of the default attack and area skills (spells too), not yet
-  to Molten Strike's melee hit, totem, mirage warrior or projectile hits.
+  Mace Mastery gives Culling Strike to the stunning hits of many skill paths, not all of them yet (some proxy,
+  reservation and minion hits, for example).
+  Trap, mine, totem, corpse explosion and item-triggered hits that now stun by their owner's rules use the player's
+  stun chance, threshold and duration modifiers, with or without the mastery.
   Stun Mastery has a 25% chance to stun nearby enemies when you are stunned.
 - Life recovery that outpaces Righteous Fire, damaging ailments, ground degeneration or Blood Rage keeps Full Life.
   Righteous Fire and the damaging ailments are not checked in game yet.
@@ -466,6 +498,10 @@ Part of [Status](../Status.md); what to build next in this area is in
   redirects the cast to a corpse at the player's feet.
 - Lockstep corpse raises keep the selected corpse through the cast acknowledgement and held retargeting. Animated
   summons use unique and transferred item art. Smiting Guardians publish their impact and Lockstep action end.
+- Scorching Ray (one stage), Righteous Fire and Fire Trap publish their fire damage per second for the skill popup.
+  The popup uses trap and Spell Totem damage rules and refreshes when timed support bonuses change.
+  Fire Trap includes the Hazardous belt bonus while a mine detonation is recent.
+  Righteous Fire estimates a new totem's life and shield at the caster's position.
 - Righteous Fire's enemy burn with linked supports, plus spell damage scaling and maximum-Mana > 0 gate for Arcane
   Devotion. Leaving the area ends the fire and removes its ring and monster marks from the kept instance.
   Docs: [11](../docs/protocol/11-skills.md) §12.
@@ -519,6 +555,10 @@ Part of [Status](../Status.md); what to build next in this area is in
   and Locus Mine use line/arc formations, Cold Snap ground expands over time, moving channels stop walking on silence
   retirement, Spectral Wolf/Tiger inherit claw crit mods, Energy Blade reconciles
   on weapon swap, and proliferated ignites preserve increased damage taken and source attribution.
+- In shared areas, a minion's lethal ignite credits its summoner while they remain in the instance.
+- Enemies whose ignite, chill, freeze or shock proliferates show the client's proliferation art (aura-source buffs).
+  Docs: [20](../docs/protocol/20-damage.md#outgoing-chill-freeze-and-shock-on-monsters).
+- A player's killing hit inflicts its ignite, bleed and poison on the corpse too; the corpse's ignite proliferates.
 - A mine skill grants the built-in Detonate Mines (the D button, kept off the skill bar), sharing the gem's
   cooldown, and each mine is thrown as its own skill's object; a held D survives the detonation flag updates.
 - Ice Shot damages enemies in a cone behind the impact. Ice Shot of Penetration applies two sideways cones.
@@ -542,7 +582,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   attack speed; Holy Sweep's hammers fall on the server's landed hits, all at contact, where the client uses its own
   hit roll and drops them along the swing.
   Docs: [11](../docs/protocol/11-skills.md) Â§9a.
-- Combat load: incremental stat/skill caches and per-sweep hit gates cut dense-hit and stat-refresh costs;
+- Combat load: incremental stat/skill caches and per-sweep hit gates cut dense-hit and stat-refresh costs, also with a
+  gain-Elusive stat (not checked live);
   pathfinding and entry spikes remain under investigation. Docs: [performance](../docs/dev/performance.md).
 - Survivors league, the mod `survivors` in LocalExile-Mods. Docs: [Survivors league](../docs/game/survivors-mode.md).
 - Attack-speed admission and projectile speed for gem attacks. Docs: [11](../docs/protocol/11-skills.md) Â§10.
@@ -642,7 +683,7 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Vortex and Royale Vortex leave a timed damage and chill area after the hit on direct or placed casts.
 - Tectonic Slam uses a forward fissure with seeded branches.
   Contacts advance along each branch and one use can contact each target once.
-- Sunder and its variants time their wave segments and victim shockwaves.
+- Sunder and its variants step their wave on the client's 250 ms clock and time victim shockwaves.
   Earthbreaking keeps overlapping uses, and Trarthus can redirect at enemies and terrain.
 - Ice Crash lands in three timed circles with one contact per enemy.
   Cadence uses the swinging hand's radius and requires two compatible weapons.
@@ -695,6 +736,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   Automation and Autoexertion trigger eligible instant spells (including Arcane Cloak, Withering Step, Berserk,
   Corrupting Fever, Plague Bearer, Frostblink, Banners without auto-cancel or double cost, Signal Prey, and Bladefall
   of Trarthus) with linked counts, toggle buffs, reservations, and area carry.
+  [Live Lockstep runs](../docs/dev/performance.md#post-kill-lockstep-latency) covered Frostblink, Signal Prey and Choir.
 - Strike targeting: spirit strikes and the previous location. Frost Blades and Lightning Strike resolve their extra
   melee contacts and projectile volleys. Docs: [11](../docs/protocol/11-skills.md) Â§10d.
 - Passive enemy auras. Docs: [11](../docs/protocol/11-skills.md) Â§10e.
@@ -703,7 +745,10 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Player minions: Conviction novas, Multistrike, Ruthless and Melee Splash. Docs: [11](../docs/protocol/11-skills.md) Â§10h.
   Infernal Legion causes self-burn and burning damage nearby. The only living minion receives the linked
   Companionship reduction against self-burn. Minion Instability explodes a living minion at Low Life. Meat Shield
-  scales that hit and its ignite against enemies near the player.
+  scales that hit and its ignite against enemies near the player. The explosion uses flat damage,
+  gained chaos, guaranteed critical strikes, Concentrated Effect and the marked prey multiplier.
+  Holy Relic novas resolve on the triggering hit. Their recovery excludes the caster and uses the
+  strongest active source. Reapers dash to distant enemies and resolve each part of their combos.
 - Minion Instability applies linked Culling Strike to the explosion hit, with the same 10% threshold as melee hits.
 - Beast companions apply Ruthless hit, ailment and stun modifiers every third supported melee use.
 - Life Recoup. Docs: [20](../docs/protocol/20-damage.md) Â§5.
@@ -934,6 +979,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   Stasis Prison frees Temporal Rift and the Malevolence roll of Aul's Uprising frees Malevolence, even with Blood Magic.
   Lost Unity grants Herald of the Hive, with its own reservation, per-Herald damage bonus and ailment-driven pulses.
   Lone Messenger applies 100% more Herald hit damage to combat and panel (#2434); Tempest Shield requires a shield;
+  Herald and secondary-damage crit (panel and combat) apply weapon-conditional global crit chance/multiplier (#2469).
   Purity of Elements blocks Scorch/Brittle/Sap; Temporal Rift scopes CDR locally with 20q, 250 ms cast and life sync.
   Docs: [11](../docs/protocol/11-skills.md) §13.
 - Animated equipment, including Self Reflection. Docs: [11](../docs/protocol/11-skills.md) Â§10h.
@@ -951,10 +997,13 @@ Part of [Status](../Status.md); what to build next in this area is in
   Mine throws check reservation before paying or spending a cooldown. Multi-mine throws use the available room and replace the oldest mines only as needed.
   A sequence starts at the nearest ready mine (including newly thrown mines mid-air), chains in range, and Skitterbots
   yield to mines already scheduled for player detonation. Active traps and mines report their live HUD counter.
+  A trap triggered by a Skitterbot counts as triggered by an enemy for its trigger effects.
   Blastchain scales damage by the number of mines already detonated in the same sequence.
   Blastchain, High-Impact and Locus Mine Supports derive reservation from the linked skill's base mana or life cost.
   Reservation efficiency applies to those mines separately from the cost of throwing them.
-  Fire Trap uses area-wide strongest burning ground. Fire Trap and Blasting have a base radius of 15 cells.
+  Fire Trap shows a fire patch for the burning ground's lifetime.
+  Only the strongest overlapping burn applies.
+  Fire Trap and Blasting have a base radius of 15 cells.
   Traps with an additional trigger chance can rearm once and stay in the placement limit while rearming.
   Explosive Trap and Shrapnel resolve their timed secondary explosions at the client's seeded positions.
   Ice Trap resolves both timed rune rings. Hollowness skips the central blast and uses its larger runes.
@@ -964,8 +1013,10 @@ Part of [Status](../Status.md); what to build next in this area is in
   Siphoning Trap links to the closest eligible enemies, chilling them and applying its cold damage over time.
   The owner regenerates life and mana based on affected enemies when the gem grants regeneration.
   Docs: [11](../docs/protocol/11-skills.md) Â§10h.
-- Bladefall places timed volleys and eligible lingering blades for supported mine, totem and triggered casts.
-- Blade Blast chains through up to 50 landed blades across direct, triggered and proxy casts, honoring blade retention.
+- Bladefall scatters lingering blades on walkable ground within each eligible volley,
+  including mine, totem and triggered casts.
+- Blade Blast shows a burst at each detonation and chains through up to 50 blades
+  across direct, triggered and proxy casts, honoring retention.
 - Blade Blast of Unloading consumes up to ten orbiting blades in a sequence of expanding blasts.
 - Blade Blast of Dagger Detonation adds eligible weapon damage to its nova, including on spell totems.
 - Blade Vortex stacks individually timed blades on the caster, scales its pulse with the blade count, and supports
@@ -1106,6 +1157,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   Fourteen Harvest alt-quality weapon and armour enchants are wired with per-hand local weapon crit and range.
 - Onslaught on kill and from a Silver Flask. Docs: [13](../docs/protocol/13-items.md) Â§8a.
 - Rampage and Soul Eater from item stats, with Soul Ascension's souls from hits on rare and unique enemies.
+  Rampage's own stun keeps the repeat stun immunity of bosses and uniques.
   Docs: [11](../docs/protocol/11-skills.md) Â§12.
 - Stats: the client's stat keys and the player's base pools, plus item-requirement stats (`main_hand_weapon_type`,
   `virtual_*_for_requirements`), dual-wield snapshot sync, and light radius virtual stats (`virtual_light_radius_+%`,
@@ -1150,7 +1202,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   Mercenaries and Animate Guardians.
   Docs: [11](../docs/protocol/11-skills.md) Â§12, [Paladin](../docs/game/paladin.md).
 - Cyclone and Cyclone of Tumult convert extra melee strike range into increased area.
-  Tumult gains and loses stages on the area clock, with per-stage radius, attack speed and movement speed.
+  Tumult gains and loses stages on the area clock, with per-stage radius and attack speed; the per-stage movement
+  speed applies in lockstep only, as a predictive client does not slow down.
   Docs: [11](../docs/protocol/11-skills.md), "Cyclone area updates".
 - Player-cast Blade Flurry and Blade Flurry of Incision with aimed acquisition, paid stages, and release strikes.
   Docs: [11](../docs/protocol/11-skills.md#blade-flurry).
@@ -1163,6 +1216,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   It drenches enemies along its path, applies cold and lightning Exposure, and pulses using its current ailments.
 - Tornado absorbs projectiles while travelling, then chases enemies and reflects part of the absorbed damage.
   Elemental Turbulence chases from release and can keep three tornadoes active.
+  An absorbed hit takes the projectile's per-hit damage rolls and exerted damage.
+  An absorbed Rampage daemon shot rolls as its enemy hit does, with no player damage roll, and not after its streak.
 - Galvanic Field grants a buff that the player's next Shock consumes.
   Its attached field fires timed beams with per-enemy cooldowns.
   The base gem scales from the triggering Shock.
@@ -1210,8 +1265,10 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Sacred Wisps take their lifetime from the linked summon skill and preserve their shared limit when switching attacks.
 - Snipe (`channelled_snipe` gem and Assailum) charges stages and fires on release. Interrupting the channel clears the
   stages.
-  General's Cry (`generals_cry` + variants) uses `WarcryPowerAt` (1 power per corpse, minimum-10 and monster power
-  scaling) to summon non-blocking Mirage Warriors (not checked live). Docs: [11](../docs/protocol/11-skills.md).
+- General's Cry (`generals_cry` + variants) uses `WarcryPowerAt` (1 power per corpse, minimum-10 and monster power
+  scaling) to summon non-blocking Mirage Warriors. Solo checks covered summon and attack positions, delayed contacts and
+  debuff ownership. Full co-op ownership and visibility checks remain pending. Docs: [11](../docs/protocol/11-skills.md).
+  Autoexertion runs base General's Cry without extra native actions in both modes.
 
 - Frozen Legion and Rallying spend stored uses per placed statue; each statue steps inward and attacks once with
   Frozen Sweep.
@@ -1235,6 +1292,10 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Mercenary duels: Wrath adds flat lightning to attacks; Divine Ire converts once, channels ten stages and releases;
   Conflagration arrows detonate nearby with spread scaling and supported extra arrows (not checked live).
 - Garb of the Ephemeral's ally action-speed floor reaches players, minions, Mercenaries and Animate Guardians.
+- Sign of the Sin Eater moves the elemental ailments of hits on allies within 6 metres to its wearer, a player,
+  Mercenary or Animate Guardian (`AilmentRedirectAura.cs`).
+  Checked live 2026-12-23 for chill: a player takes it for their minions, and an Animate Guardian keeps it off them.
+  The chill on the Guardian itself, Mercenary wearers, party members and the other ailments are not checked live.
 - Player ailment and debuff icons (ignite, chill, freeze, shock, scorch, brittle, sap, impale, blind) show with their
   durations (not checked live; `PlayerElementalAilments.cs`, `RuleAilments.cs`).
 - Delirium `AfflictionSplit*` monster grants resolve their native `AfflictionSplitDemons` varieties via

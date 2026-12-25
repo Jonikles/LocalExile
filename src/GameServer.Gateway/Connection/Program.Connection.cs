@@ -38,6 +38,8 @@ public partial class Program
             HardcoreDeathPersistence.RetryPending(Saves.Db);
             CharacterSaves.SaveExperience();
             PlayerInventories.SaveAllUnsaved();
+            foreach (var subscriber in GameEvents.BeforeSaveFlush.Snapshot)
+                GameEventOwners.Guard(subscriber.Owner, nameof(GameEvents.BeforeSaveFlush), subscriber.Run);
             Saves.FlushAll();
             if (why is not null) Console.WriteLine($"[gateway] unsaved progress saved ({why})");
         }
@@ -481,8 +483,8 @@ public partial class Program
                         {
                             // An area change closes it too; otherwise the client went away by itself: a crash (or a closed
                             // game), whose cause is usually in the last packets (PacketHistory).
-                            vanished = player.Connection.CloseReason is null && !player.LeavingArea && player.PendingTransfer is null
-                                && !player.PendingCharacterSelectExit;
+                            vanished = !Volatile.Read(ref player.PendingCharacterSelectExit) && player.Connection.CloseReason is null
+                                && !player.LeavingArea && player.PendingTransfer is null;
                             reason = player.Connection.CloseReason ?? (vanished
                                 ? "the client closed the connection (no area change or exit: a client crash or a closed game?)"
                                 : "the client closed the connection (area change)");
@@ -695,7 +697,7 @@ public partial class Program
             if (id == InstanceProtocol.ExitToLoginId && Interlocked.Exchange(ref player.ExitToLoginHandled, 1) == 0)
             {
                 Console.WriteLine($"[gateway] {remote} <= 0x001a exit to log in screen: closing login and instance connections");
-                player.Connection.CloseReason = "exit to log in screen (0x001a)";
+                player.Connection.SetCloseReasonIfUnset("exit to log in screen (0x001a)");
                 if (player.Ticket != 0)
                     await InstanceControl.CallAsync(new ControlRequest { Op = "logout", Ticket = player.Ticket });
                 player.Closed = true;
@@ -1106,10 +1108,12 @@ public partial class Program
         if (length == 0 && trailingPong is null) return;
         if (HasNoWire(ciphers))
         {
+            var noWireHistory = HistoryFor(ciphers);
+            noWireHistory.SentBatch(packets);
             for (int i = 0; i < packets.Count; i++)
             {
                 var (bytes, log, record) = packets[i];
-                if (Written(remote, ciphers, bytes, log, record) is { } trace)
+                if (Written(remote, ciphers, bytes, log, record, recordHistory: false) is { } trace)
                     Console.WriteLine($"[move-trace] qpc={Stopwatch.GetTimestamp()} send {trace}");
             }
             if (trailingPong is { } p)
@@ -1129,11 +1133,12 @@ public partial class Program
         byte[] rented = System.Buffers.ArrayPool<byte>.Shared.Rent(capacity);
         try
         {
+            HistoryFor(ciphers).SentBatch(packets);
             int at = 0;
             for (int i = 0; i < packets.Count; i++)
             {
                 var (bytes, log, record) = packets[i];
-                if (Written(remote, ciphers, bytes, log, record) is { } trace)
+                if (Written(remote, ciphers, bytes, log, record, recordHistory: false) is { } trace)
                     Console.WriteLine($"[move-trace] qpc={Stopwatch.GetTimestamp()} send {trace}");
                 Buffer.BlockCopy(bytes, 0, rented, at, bytes.Length);
                 at += bytes.Length;
@@ -1173,14 +1178,14 @@ public partial class Program
 
     // What a packet's write tells the rest of the server before the wire: its log line, the history, the mirror to the
     // instance's other clients. Its move trace, if traced, for after the write.
-    static string? Written(string remote, ConnectionCiphers ciphers, byte[] bytes, string? log, WorldOutput.Packet? record)
+    static string? Written(string remote, ConnectionCiphers ciphers, byte[] bytes, string? log, WorldOutput.Packet? record, bool recordHistory = true)
     {
-        WrittenEffects(remote, ciphers, bytes, log);
+        WrittenEffects(remote, ciphers, bytes, log, recordHistory);
         return MoveTrace && bytes.Length >= 6 && (bytes[0] << 8 | bytes[1]) is 0x01ab or 0x01b7 or 0x01ba
             ? Convert.ToHexString(bytes) : null;
     }
 
-    static void WrittenEffects(string remote, ConnectionCiphers ciphers, byte[] bytes, string? log)
+    static void WrittenEffects(string remote, ConnectionCiphers ciphers, byte[] bytes, string? log, bool recordHistory = true)
     {
         if (log is not null)
         {
@@ -1191,7 +1196,7 @@ public partial class Program
         }
         if (ServerTrace.Packets && PacketHistory.Kept(sent: true, PacketHistory.IdOf(bytes)))
             Console.WriteLine($"[packets] {remote} => 0x{PacketHistory.IdOf(bytes):x4} {bytes.Length} B: {Convert.ToHexString(bytes)}");
-        HistoryFor(ciphers).Sent(bytes);   // before Write, which encrypts the bytes in place
+        if (recordHistory) HistoryFor(ciphers).Sent(bytes);   // before Write, which encrypts the bytes in place
         NotifyOutgoing(ciphers, bytes);
     }
 

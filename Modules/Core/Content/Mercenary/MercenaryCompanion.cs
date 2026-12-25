@@ -713,6 +713,8 @@ public sealed partial class MercenaryModule
         {
             if (run.Stage is Stage.Duel or Stage.Countdown && IsDuelInitiator(player, run))
                 await LoseDuel(player, run, $"the initiator left the area ({why})", leaving: true);
+            else if (run.Stage is Stage.Duel or Stage.Countdown && ClientHasQuestFlag(player, MercenaryCombatStartedFlag))
+                await SetQuestFlags(player, [MercenaryCombatStartedFlag], on: false);
             else if (run.Stage == Stage.Failed && (IsDuelInitiator(player, run) || !Members(player).Any()))
                 await RemoveFailedLeavers(player, run);
         }
@@ -1905,7 +1907,8 @@ public sealed partial class MercenaryModule
                 commonMore = MulMore(commonMore, selfBuffStats?.GetValueOrDefault(Stat.VaalCleaveExecutionerDamageAgainstEnemiesOnLowLifePlusPct) ?? 0);
             if (target is not null && companion is not null) commonMore *= contact.HitMore;
             if (merc.IsPermanent)
-                commonMore *= LuminaryBonusesOf(player).MercenaryDamageMoreFactor(merc.Level, computed.EquippedUniqueCount);
+                commonMore *= LuminaryBonusesOf(player).MercenaryDamageMoreFactor(merc.Level, computed.EquippedUniqueCount)
+                    * global::Game.MapMinionDamageFactor(player);
 
             static double MulMore(double acc, int pct) => pct != 0 ? acc * Math.Max(0.0, 1.0 + pct / 100.0) : acc;
 
@@ -2242,6 +2245,7 @@ public sealed partial class MercenaryModule
     async Task TickCompanion(Player player, double now)
     {
         if (player.Closed || player.LeavingArea || player.Paused) return;
+        if (!companions.TryGetValue(player, out var quickComp) || quickComp.Closed) return;
 
         List<uint>? removals = null;
         List<(uint Id, byte[] Create, byte[] Wake)>? spawns = null;
@@ -2577,6 +2581,7 @@ public sealed partial class MercenaryModule
     async Task ShareShrineBuff(Player player, ushort buffRow, IReadOnlyList<(uint Key, int Value)> stats, double seconds)
     {
         if (seconds <= 0 || player.Closed || player.LeavingArea) return;
+        if (!companions.TryGetValue(player, out var quickComp) || quickComp.Closed) return;
         byte mercKey;
         using (ProjectileMutation(player))
         {
@@ -3261,6 +3266,12 @@ public sealed partial class MercenaryModule
         Player player, CompanionRuntime comp, (int X, int Y) here, (int X, int Y) ownerAt, double now)
     {
         var m = comp.Monster;
+        if (global::Game.MercenaryCryTaunter(m, now) is { } taunter && MinionMayTarget(taunter)
+            && taunter.CanFight(player) && ReferenceEquals(player.Area.Monsters.GetValueOrDefault(taunter.ObjectId), taunter))
+        {
+            comp.TargetId = taunter.ObjectId;
+            return (taunter.ObjectId, taunter, taunter.Walk.Position(now));
+        }
         int notice = global::Game.MonsterNoticeRange(m), leash = global::Game.MonsterLeashRange(m);
         PruneBlockedTargets(comp.BlockedTargetsUntil, now);
         if (comp.TargetId is uint held
@@ -3298,7 +3309,7 @@ public sealed partial class MercenaryModule
         double bestClearDist = double.MaxValue;
         (uint Id, SpawnedMonster Monster, (int X, int Y) At)? bestOccluded = null;
         double bestOccludedDist = double.MaxValue;
-        foreach (var (id, enemy) in player.Area.Monsters)
+        foreach (var (id, enemy) in player.Area.MonstersNear(here, reach, now))
         {
             if (!MinionMayTarget(enemy)) continue;
             if (comp is not null && (comp.BlockedTargetsUntil.TryGetValue(id, out double until) && now < until
@@ -3306,7 +3317,7 @@ public sealed partial class MercenaryModule
             if (summon is not null && !MonsterAttackCanReach(enemy, summon)) continue;
             var at = enemy.Walk.Position(now);
             double d = Dist(here, at);
-            if (d > reach || Dist(ownerAt, at) > ownerReach) continue;
+            if (d > reach || (bestClear is not null && d >= bestClearDist) || Dist(ownerAt, at) > ownerReach) continue;
             bool clear = CompanionSeesLocked(player, here, at);
             if (clear)
             {

@@ -198,13 +198,7 @@ public sealed partial class BestiaryEncounter
 
     /// <summary>The test chance <c>Game_LEAGUE_CHANCES</c> gives the Bestiary row, as <see cref="LeagueChances"/> reads it for the
     /// rows it rolls.</summary>
-    public static int? ForcedChance(string? setting)
-    {
-        foreach (var entry in (setting ?? "").Split(',', StringSplitOptions.TrimEntries))
-            if (entry.Split('=') is [var id, var value] && id.Equals("Bestiary", StringComparison.OrdinalIgnoreCase) && int.TryParse(value, out int c))
-                return c;
-        return null;
-    }
+    public static int? ForcedChance(string? setting) => LeagueChances.Forced(setting, "Bestiary");
 
     // ---- the area ------------------------------------------------------------------------------------------------
 
@@ -234,6 +228,8 @@ public sealed partial class BestiaryEncounter
             && LeagueChances.Current.ChanceOf(layout.Id, BestiaryTables.LeagueRow, alternate: hardMode).Chance is > 0 and var campChance
             && (campChance >= 100 || rng.Next(100) < campChance);
         if (!guaranteedIntro && !campaignRoll && !Rolled(layout.Id, stats, isMap, rng, hardMode, forced, nativeEncounter)) return;
+        if (guaranteedIntro && !player.Character.LeagueQuestFlags.Contains(Quests.League.EinharMissionReceived))
+            await SetLeagueQuestFlags(player, [Quests.League.EinharMissionReceived]);
         if (BestiaryTables.PlanFor(layout.Id, area.Level, rng, stats) is not { } plan) return;
         var taken = area.Taken.ToList();
         (int X, int Y)? Spot()
@@ -280,7 +276,7 @@ public sealed partial class BestiaryEncounter
             uint id = await SpawnMonster(player, variety, area.Level, rarity, at.X, at.Y, bulk: true, mods: mods, extraMods: rageMods,
                 extraStats: [(Stat.MonsterMinimapIcon, red ? RedBeastIcon : YellowBeastIcon)]);
             if (id != 0 && (player.Area.Monsters.TryGetValue(id, out var body)
-                || player.Area.DormantMonsters.TryGetValue(id, out body)))
+                || player.Area.DormantRoster.TryGetValue(id, out body)))
             {
                 run.Add(id, body, red);
                 ArmNet(player.Area, live, id, body);
@@ -464,7 +460,7 @@ public sealed partial class BestiaryEncounter
                     else if (body.MaxLife > 0 && (ulong)body.Life * 100 <= (ulong)body.MaxLife * ArrivalLifePercent && run.TryArrive())
                         await ArriveEinhar(player, live, body.Walk.Position(now));
                 }
-                else if (run.Received && !player.Area.DormantMonsters.ContainsKey(beast.Id))
+                else if (run.Received && !player.Area.DormantRoster.ContainsKey(beast.Id))
                 {
                     lostBeast = true;
                 }
@@ -762,8 +758,9 @@ public sealed partial class BestiaryEncounter
         foreach (var peer in Clients(player))
         {
             var missing = new List<int>();
-            if (!peer.Character.LeagueQuestFlags.Contains(Quests.League.MenagerieUnlocked))
-                missing.Add(Quests.League.MenagerieUnlocked);
+            // MenagerieUnlocked (409) is granted by Einhar's NPCTalk rows 1560/1572/1593, not on a capture.
+            if (capture.Beast.Red && !peer.Character.LeagueQuestFlags.Contains(Quests.League.EinharCapturedRedBeast))
+                missing.Add(Quests.League.EinharCapturedRedBeast);
             if (capture.Last && !peer.Character.LeagueQuestFlags.Contains(Quests.League.EinharMissionComplete))
             {
                 missing.Add(Quests.League.EinharMissionComplete);

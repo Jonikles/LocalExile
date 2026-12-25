@@ -119,6 +119,24 @@ public static partial class Game
         if (m.Hostile && !MonsterTargetsLocked(player, id, m, (mx, my), distance, now, playerNoticeFactor)) return new(true, null);
         if (m.TemporarilyAllied && !TemporaryAllyDriverLocked(player, id, m, (mx, my), now)) return new(true, null);
         if (!MonsterSummonMayAct(player, m, now)) return new(true, null);
+        // The five that explode on their target on LOW LIFE (client mod 6591 MonsterExplodesOnItsTargetOnLowLifeText:
+        // Undying / Corrupted / Blighted Incinerator, Hazarat). At full life they fight with their own kit; the first
+        // pass on which MonsterOnLowLife is true marks them, and from then on their action is the suicide attack until
+        // they detonate or die. The blast commit tests the mark (IsChasingSuicideMonster(SpawnedMonster)); Monsters.cs's
+        // action pipeline and GolemDamage.cs's ally hits test the swing's own attack with IsSuicideAttack, since a
+        // swing that began before the swap is still the old attack.
+        // Marked and swapped here, before the golem and companion orders, which end the pass: a monster fighting one of
+        // those never reaches the kit choice. Aggro is not asked, as they end the pass before the notice below sets it,
+        // and a walk-up swing left over from an order since replaced does not count.
+        // Not while a temporary ally (Conversion Trap): an ally's swing (PlanMonsterMinionTarget) has no blast branch, so
+        // the blast would land as an ordinary hit, again and again; the mark waits for the monster to be hostile again.
+        if (m.Hostile && !m.Dead && LowLifeSuicideEffectFor(m.Variety?.Id) is { } lowLifeSuicide)
+        {
+            MarkLowLifeSuicideLocked(m, lowLifeSuicide);
+            if (MonsterAiCadence.Due(now, m.BusyUntil) && (m.ClientSwingAt is null || m.ClientSwingAction != m.ActionGeneration)
+                && !cadence.SwingPending(m))
+                SwapToLowLifeSuicideLocked(player, m);
+        }
         var decoy = DecoyTarget(m, now);
         if (m.Hostile && decoy is null && !(m.TauntedUntil > now && m.TauntingPlayerId == player.Id)
             && GolemEnemyOrderLocked(player, id, m, now, distance)) return new(true, null);
@@ -150,7 +168,13 @@ public static partial class Game
         // selection completely), and never while a swing or arrived lockstep walk-up swing still runs: the attack an
         // order names must stay the one its hit is applied with, and switching skills must close any open melee walk-up
         // so StepWalkUp never tests a melee chase against a newly chosen ranged reach.
-        if (m.Aggro && m.Kit.Count > 0 && !(m.Variety?.Row == AkoyaSpiritVariety && player.Minions.Fights(id))
+        // Once the low-life mark is on, the suicide attack is the monster's action until it detonates or dies, so the
+        // kit must not pick again: its pick would replace the swapped attack on every due pass. A mark whose blast this
+        // client's data lacks never swaps (SwapToLowLifeSuicideLocked), so its monster keeps picking from its kit.
+        bool lowLifeChase = !m.Dead && m.Attack is not null && LowLifeSuicideEffectFor(m.Variety?.Id) is not null
+            && LowLifeSuicideMarks.TryGetValue(m, out var chasing) && !chasing.Exploded
+            && SkillsFor(player).EffectRow(chasing.Effect) >= 0;
+        if (m.Aggro && m.Kit.Count > 0 && !lowLifeChase && !(m.Variety?.Row == AkoyaSpiritVariety && player.Minions.Fights(id))
             && MonsterAiCadence.Due(now, m.BusyUntil) && m.ClientSwingAt is null && !cadence.SwingPending(m))
         {
             var chosen = MonsterAbilitySelection.Select(
@@ -159,6 +183,42 @@ public static partial class Game
             if (chosen is null && m.Attack is not null) m.ActionGeneration++;
             m.Attack = chosen;
         }
+    }
+
+    /// <summary>The low-life swap itself: a marked monster that has not detonated takes the mark's suicide attack in
+    /// place of its own. The caller (PlanMonsterTarget) has marked it and checked that it is free (no action or swing of
+    /// it still running); the generation bump leaves an action of the attack being replaced to finish as its own instead
+    /// of landing as the blast.</summary>
+    static void SwapToLowLifeSuicideLocked(Player player, SpawnedMonster m)
+    {
+        // Client data without the blast's effect leaves the monster on its kit; a temporary ally is not swapped.
+        if (m.Dead || !m.Hostile || m.Attack is not { } chosenAttack || !LowLifeSuicideMarks.TryGetValue(m, out var mark) || mark.Exploded
+            || SkillsFor(player).EffectRow(mark.Effect) is var blastRow && (blastRow < 0 || chosenAttack.Effect == blastRow))
+            return;
+        m.ActionGeneration++;
+        m.ClientChase = null;
+        // The action goes out under the blast's own id, which the actor carries from its spawn when the spawn could
+        // build that skill (Monsters.cs, after the kit's skills); without an id in the client data it keeps the kit
+        // skill's.
+        ushort skillId = LowLifeSuicideSkillId(SkillsFor(player), SkillsFor(player).EffectRow(mark.Effect)) ?? chosenAttack.SkillId;
+        m.Attack = EssenceInsectAttack(player, m.Level, skillId, m.Mods.Effects, mark.Effect);
+    }
+
+    // The id a low-life blast goes out under, as a spawned chaser's default skill (the effect's action hash), or null
+    // when the client data has none.
+    internal static ushort? LowLifeSuicideSkillId(SkillCatalog skills, int row) =>
+        row >= 0 && skills.ActionHash(row) is ushort hash ? (ushort)(hash & 0x3fff) : null;
+
+    // A marked low-life monster whose attack is now its blast (SwapToLowLifeSuicideLocked), not yet exploded.
+    static bool OnLowLifeSuicideLocked(Player player, SpawnedMonster m) =>
+        LowLifeSuicideMarks.TryGetValue(m, out var mark) && !mark.Exploded && m.Attack is { } attack
+        && attack.Effect == SkillsFor(player).EffectRow(mark.Effect);
+
+    // The first plan pass that sees a low-life suicide monster on low life marks it.
+    static void MarkLowLifeSuicideLocked(SpawnedMonster m, string lowLifeSuicide)
+    {
+        if (MonsterOnLowLife(m) && !LowLifeSuicideMarks.TryGetValue(m, out _))
+            LowLifeSuicideMarks.AddOrUpdate(m, new LowLifeSuicideMark(lowLifeSuicide));
     }
 
     /// <summary>Shows the boss bar or breaks pursuit. Returns true when the give-up branch asked the caller to skip the
@@ -439,6 +499,10 @@ public static partial class Game
             m.Attack?.Range ?? double.PositiveInfinity, !blockedShot && m.Attack?.Ranged == true);
     }
 
+    [ThreadStatic] static HashSet<uint>? t_surroundAsking;
+    [ThreadStatic] static List<(int X, int Y, int Size)>? t_surroundOccupied;
+    [ThreadStatic] static List<MonsterSurround.Asker>? t_surroundAskers;
+
     /// <summary>After the monster loop: decoy chases, surround slots, and the MoveLeg orders for the askers.</summary>
     static void PlanMonsterSurround(Player player, MonsterAiPlan plan, MonsterAiCadence cadence, double now,
         (int X, int Y) playerAt, Player.MonsterBlockerFrame blockers,
@@ -454,12 +518,28 @@ public static partial class Game
             PlanDecoyChasesLocked(player, cadence, plan, now, decoyChasers, blockers.Bodies, (px, py), Standable);
         if (askers is not { Count: > 0 }) return;
         // Every other living body near the player keeps its place: the chasers' cells go around it.
-        var asking = askers.Select(a => a.Asker.Id).ToHashSet();
-        var occupied = blockers.Bodies.Where(b => !asking.Contains(b.Id)
-            && Math.Max(Math.Abs(b.X - px), Math.Abs(b.Y - py)) < 64).Select(b => (b.X, b.Y, b.Size));
+        var asking = t_surroundAsking ??= [];
+        asking.Clear();
+        var askerList = t_surroundAskers ??= [];
+        askerList.Clear();
+        for (int i = 0; i < askers.Count; i++)
+        {
+            var a = askers[i].Asker;
+            asking.Add(a.Id);
+            askerList.Add(a);
+        }
+        var occupied = t_surroundOccupied ??= [];
+        occupied.Clear();
+        var bodies = blockers.Bodies;
+        for (int i = 0; i < bodies.Count; i++)
+        {
+            var b = bodies[i];
+            if (!asking.Contains(b.Id) && Math.Max(Math.Abs(b.X - px), Math.Abs(b.Y - py)) < 64)
+                occupied.Add((b.X, b.Y, b.Size));
+        }
         long surroundAt = System.Diagnostics.Stopwatch.GetTimestamp();
         long allocationAt = GC.GetAllocatedBytesForCurrentThread();
-        var slots = MonsterSurround.Assign(askers.Select(a => a.Asker), (px, py), occupied, Standable);
+        var slots = MonsterSurround.Assign(askerList, (px, py), occupied, Standable);
         player.Connection.Performance.Elapsed(LatencyPhase.Surround, surroundAt);
         player.Connection.Performance.SurroundAllocation(GC.GetAllocatedBytesForCurrentThread() - allocationAt);
         foreach (var (asker, m, d) in askers)
@@ -687,6 +767,58 @@ public static partial class Game
         return false;
     }
 
+    const ushort TricksterModHash = 14869; // Mods[33232]: MonsterModFleeing
+    const int TricksterFrostWall = 1029;
+    static readonly Store<SpawnedMonster, TricksterCycle> TricksterCycles = new();
+    static readonly IReadOnlyDictionary<uint, int> TricksterFleeStats = new Dictionary<uint, int>
+    {
+        [Stat.BaseMovementVelocityPlusPct] = 200,
+        [Stat.EvasionRatingPlusPct] = 1000,
+        [Stat.AvoidDamagePct] = 75,
+    };
+    sealed class TricksterCycle { public double NextFlee, FleeUntil, NextWall; }
+
+    static void PlanTricksterFlee(in MonsterPlanStep step)
+    {
+        var (player, id, m, plan, cadence, now, at, target) = step;
+        if (!m.Hostile || !m.Aggro) return;
+        var mods = m.Mods.Mods;
+        int index = 0;
+        while (index < mods.Count && mods[index].Hash != TricksterModHash) index++;
+        if (index == mods.Count) return;
+        var cycle = TricksterCycles.GetValue(m, _ => new());
+        bool FleeFromPlayer()
+        {
+            int size = Math.Max(0, LivingCollision.Size(m));
+            m.FleeTo = MonsterFlee.Point(at, target,
+                (x, y) => player.Layout.WalkableFor(x, y, size) && !player.Barrier.Contains((x, y)), AreaRng(player));
+            return m.Fleeing = m.FleeTo is not null;
+        }
+        if (now >= cycle.NextFlee && now >= m.BusyUntil && !cadence.SwingPending(m)
+            && !MonsterImmobile(m) && !m.Walk.MovementBlocked(now) && FleeFromPlayer())
+        {
+            cycle.NextFlee = now + 8;
+            cycle.FleeUntil = now + 4;
+            cycle.NextWall = now;
+            m.SetTemporaryStats(MapStatMonsters.TricksterSource, TricksterFleeStats);
+        }
+        if (cycle.FleeUntil <= 0) return;
+        if (now >= cycle.FleeUntil)
+        {
+            cycle.FleeUntil = 0;
+            m.RemoveTemporaryStats(MapStatMonsters.TricksterSource);
+            m.FleeTo = null;
+            MonsterBrains.SetFleeing(m, false, now);
+            return;
+        }
+        if (now >= cycle.NextWall)
+        {
+            cycle.NextWall = now + 1.5;
+            (plan.TricksterWalls ??= []).Add((id, m, at, target));
+        }
+        if (m.FleeTo is null && now >= m.Walk.ArrivesAt) FleeFromPlayer();
+    }
+
     /// <summary>The state-only gate of a planning pass: frozen/pinned, held by a Bear Trap, or fleeing. Returns true when
     /// the caller must skip the rest of this monster's pass. <paramref name="action"/> is the action factor the later
     /// phases also read.</summary>
@@ -744,6 +876,7 @@ public static partial class Game
             m.LastTarget = null;
             return true;
         }
+        PlanTricksterFlee(step);
         // Fleeing (MonsterFlee): once a started swing ends, it walks to its flee point and does nothing else until that
         // walk ends, there or short of it; then it chases again.
         if (m.Fleeing)

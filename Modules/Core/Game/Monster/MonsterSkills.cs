@@ -19,8 +19,9 @@ using static Program;
 /// </summary>
 public static partial class MonsterSkills
 {
-    const int HailrakeArcticArmour = 2337, DrenchedArcticArmour = 2339;
+    const int MercenaryArcticArmour = 2335, HailrakeArcticArmour = 2337, DrenchedArcticArmour = 2339;
     public const int MercenaryLeapSlam = 110, MercenaryFireSlam = 8910;
+    static bool LeavesArcticTrail(int? effect) => effect is MercenaryArcticArmour or HailrakeArcticArmour;
     internal const int MercenaryCyclone = 2529;
     internal const int Brambleback = 8557, BramblebackEnrage = 8153, BramblebackEnragedLeap = 871;
     const int BramblebackLeap = 870;
@@ -92,7 +93,9 @@ public static partial class MonsterSkills
             _ => null,
         };
 
-    internal static bool TemporaryExileAura(int effect) => effect is 1964 or 1965 or 1966 or 1995 or 1996;
+    const int MercenaryVaalVitality = 1976, MercenaryVaalGrace = 1993;
+    internal static bool TemporaryExileAura(int effect) =>
+        effect is 1964 or 1965 or 1966 or MercenaryVaalVitality or MercenaryVaalGrace or 1995 or 1996;
     internal const int ProximityShieldEffect = 2830, LegionProximityShieldEffect = 2831, MercenaryProximityShield = 2843;
     internal const int MonsterSmokeMineEffect = 2806;
     const int AxisLeapSlamFireEffect = 817, AxisLeapSlamFireDamageEffect = 818, AxisLeapSlamBurningGroundEffect = 5724;
@@ -106,15 +109,16 @@ public static partial class MonsterSkills
             or MercenaryChargedDash or MercenarySmokeMine or MercenaryLightningWarpTrap or MercenaryElementalTornado) return null;
         if (Game.IsMonsterAegis(effect)) return MonsterSkillShape.Self;
         if (effect == 11461 || TemporaryExileAura(effect) || IsCastProximityShield(effect) || effect == BramblebackEnrage) return MonsterSkillShape.Self;
-        if (IsFleshrendRaise(effect) || IsMercenaryOffering(effect)) return MonsterSkillShape.Corpse;
+        if (IsFleshrendRaise(effect) || IsMercenaryOffering(effect) || effect == MercenaryRaiseSpectre) return MonsterSkillShape.Corpse;
         if (AllyThornsRow(effect) != 0 || effect is IceElementalColdThorns or GrennTempestShield or MercenaryTempestShield)
             return MonsterSkillShape.Self;
         if (effect is MercenaryMoltenShell or MercenaryWitheringStep) return MonsterSkillShape.Self;
         if (effect is MolluscIllusoryWarp or BlackguardTeleportStrike or MonsterSmokeMineEffect) return MonsterSkillShape.Travel;
-        if (effect is HailrakeArcticArmour or DrenchedArcticArmour || skills.EffectId(effect) == "MonsterPhaseRun") return MonsterSkillShape.Self;
+        if (effect is MercenaryArcticArmour or HailrakeArcticArmour or DrenchedArcticArmour || skills.EffectId(effect) == "MonsterPhaseRun") return MonsterSkillShape.Self;
         if (IsMercenaryArrowClone(effect)) return null;
         if (effect == MercenaryCallOfSteel) return MonsterSkillShape.Self;
         if (effect is MercenarySpiderAspect or MercenaryFrostShield) return MonsterSkillShape.Self;
+        if (MercenaryHeraldRow(effect) != 0) return MonsterSkillShape.Self;
         if (skills.IsAura(effect)) return null;
         if (skills.EffectId(effect) == "RestoreEnergyShield") return MonsterSkillShape.Self;
         if (TargetsMonsterAlly(effect)) return MonsterSkillShape.Self;
@@ -175,10 +179,14 @@ public static partial class MonsterSkills
             return new(shape, 0, 0, raise, OnCorpse: true, Radius: FleshrendMassRaiseRadius,
                 Corpses: effect == FleshrendMassRaiseWindup ? cap : 1);
         }
+        if (effect == MercenaryRaiseSpectre)
+            return new(shape, 0, 0, GolemData.Skill(skills, effect, level).Stats, OnCorpse: true);
         if (effect is MercenaryWitheringStep or MercenaryMoltenShell or MercenaryCallOfSteel or MercenaryFrostShield)
             return new(shape, 0, 0, GolemData.Skill(skills, effect, level).Stats);
         var (stats, seconds) = StatsOf(skills, effect, level);
         if (Game.IsMonsterAegis(effect)) return new(shape, 0, double.PositiveInfinity, stats);
+        if (MercenaryHeraldRow(effect) is > 0 and var herald)
+            return new(shape, herald, double.PositiveInfinity, stats);
         if (effect == MercenaryTempestShield)
         {
             System.Diagnostics.Debug.Assert(stats.GetValueOrDefault(Stat.NumberOfChains) == 1);
@@ -188,6 +196,14 @@ public static partial class MonsterSkills
         }
         if (effect == 6193 && stats.Remove(Stat.RestoreSkillLifeRegenerationRatePerMinutePct, out int regen))
             stats[Stat.LifeRegenerationRatePerMinutePct] = regen;
+        // The Empowering Howl's share of physical damage as extra fire is a stat of the use itself, and the hit
+        // reads PhysicalDamagePctToAddAsFire from its buffs, so the two are added here rather than replacing each other.
+        if (stats.TryGetValue(Stat.EmpoweringCryPhysicalDamageAddedAsFireDamagePct, out int howlFire) && howlFire != 0)
+        {
+            // The howl itself deals no damage. Its recipients can still inflict ailments and ground damage.
+            stats.Remove(Stat.BaseDealNoDamage);
+            stats[Stat.PhysicalDamagePctToAddAsFire] = stats.GetValueOrDefault(Stat.PhysicalDamagePctToAddAsFire) + howlFire;
+        }
         if (RallyChargeOf(skills, effect) is ChargeType rally)
         {
             var raw = GolemData.Skill(skills, effect, level).Stats;
@@ -214,10 +230,21 @@ public static partial class MonsterSkills
                 ? own : BuffRowOf(skills.EffectId(effect) ?? "", shape);
         if (TemporaryExileAura(effect))
         {
-            row = BuffRows.GetValueOrDefault(effect is 1995 or 1996 ? "vaal_aura_dodge" : "vaal_aura_speed");
+            row = BuffRows.GetValueOrDefault(effect switch
+            {
+                MercenaryVaalVitality => "vaal_aura_life_regen",
+                MercenaryVaalGrace or 1995 or 1996 => "vaal_aura_dodge",
+                _ => "vaal_aura_speed",
+            });
             stats.Remove(Stat.BaseDealNoDamage);
             if (stats.Remove(Stat.CastSpeedPlusPct, out int cast))
                 stats[Stat.BaseCastSpeedPlusPct] = cast;
+            if (effect is MercenaryVaalVitality or MercenaryVaalGrace)
+            {
+                var native = GolemData.Skill(skills, effect, level).Stats;
+                return new(shape, row, seconds ?? SelfSeconds, stats,
+                    Radius: SkillArea.Radius(45, native.GetValueOrDefault, spell: true));
+            }
         }
         if (IsCastProximityShield(effect))
         {
@@ -240,7 +267,7 @@ public static partial class MonsterSkills
         if (MonsterMark(effect) is > 0 and var markRow) row = markRow;
         if (AllyThornsRow(effect) is > 0 and var thornsRow) row = thornsRow;
         if (effect == IceElementalColdThorns) row = ColdThornsBuffRow;
-        if (effect is HailrakeArcticArmour or DrenchedArcticArmour) row = BuffRows.GetValueOrDefault("new_arctic_armour");
+        if (effect is MercenaryArcticArmour or HailrakeArcticArmour or DrenchedArcticArmour) row = BuffRows.GetValueOrDefault("new_arctic_armour");
         return shape switch
         {
             MonsterSkillShape.Travel => new(shape, 0, seconds ?? 0, stats,
@@ -248,8 +275,8 @@ public static partial class MonsterSkills
             MonsterSkillShape.Curse => new(shape, row, seconds ?? CurseSeconds, stats),
             _ => new(shape, row, Math.Max(seconds ?? SelfSeconds, 1), stats)
             {
-                SelfEnduranceCharges = skills.EffectId(effect) == "MonsterEnduringCry"
-                    ? GolemData.Skill(skills, effect, level).Stats.GetValueOrDefault(Stat.EnduringCryGrantsXAdditionalEnduranceCharges) : 0,
+                SelfEnduranceCharges = skills.EffectId(effect) is "MonsterEnduringCry" or "EnduringCryMercenary"
+                    ? stats.GetValueOrDefault(Stat.EnduringCryGrantsXAdditionalEnduranceCharges) : 0,
             },
         };
     }
@@ -337,6 +364,103 @@ public static partial class MonsterSkills
             Corpses: corpses, Pulses: pulses, PulseSeconds: every / 1000.0);
     }
 
+    // Chunked 32×32 spatial index for dead monsters (corpses) per GameArea, lazily rebuilt when MonstersVersion,
+    // MonsterMotionRevision, or DeadMonstersRevision changes. Avoids O(all corpses) scans in CorpseFor, cremation, and General's Cry.
+    sealed class CorpseGrid
+    {
+        const int Shift = 5;
+        readonly Dictionary<long, List<(uint Id, SpawnedMonster Corpse)>> chunks = [];
+        readonly Stack<List<(uint Id, SpawnedMonster Corpse)>> pool = [];
+        int syncedMonstersVersion = -1;
+        long syncedMotionRevision = -1;
+        int syncedDeadRevision = -1;
+        double syncedAt = double.NaN;
+        double maxCorpseArrivesAt = double.NegativeInfinity;
+
+        public void Sync(GameArea area, List<(uint Id, SpawnedMonster Monster)> dead, double now)
+        {
+            if (syncedMonstersVersion == area.MonstersVersion
+                && syncedMotionRevision == area.MonsterMotionRevision
+                && syncedDeadRevision == area.DeadMonstersRevision
+                && !(now != syncedAt && (maxCorpseArrivesAt > syncedAt || maxCorpseArrivesAt > now))) return;
+            foreach (var list in chunks.Values)
+            {
+                list.Clear();
+                pool.Push(list);
+            }
+            chunks.Clear();
+            double latestArrival = double.NegativeInfinity;
+            for (int i = 0; i < dead.Count; i++)
+            {
+                var (id, corpse) = dead[i];
+                var at = corpse.Walk.Position(now);
+                if (corpse.Walk.ArrivesAt > latestArrival) latestArrival = corpse.Walk.ArrivesAt;
+                long key = ChunkKey(at.X >> Shift, at.Y >> Shift);
+                if (!chunks.TryGetValue(key, out var list))
+                    chunks[key] = list = pool.Count > 0 ? pool.Pop() : [];
+                list.Add((id, corpse));
+            }
+            syncedMonstersVersion = area.MonstersVersion;
+            syncedMotionRevision = area.MonsterMotionRevision;
+            syncedDeadRevision = area.DeadMonstersRevision;
+            syncedAt = now;
+            maxCorpseArrivesAt = latestArrival;
+        }
+
+        public void Query((int X, int Y) center, double radius, List<(uint Id, SpawnedMonster Corpse)> output)
+        {
+            output.Clear();
+            if (chunks.Count == 0) return;
+            if (!double.IsFinite(radius) || radius >= int.MaxValue - 4)
+            {
+                foreach (var list in chunks.Values)
+                    for (int i = 0; i < list.Count; i++) output.Add(list[i]);
+                return;
+            }
+            long r = (long)Math.Ceiling(Math.Max(0, radius)) + 4;
+            long cx0 = ((long)center.X - r) >> Shift, cx1 = ((long)center.X + r) >> Shift;
+            long cy0 = ((long)center.Y - r) >> Shift, cy1 = ((long)center.Y + r) >> Shift;
+            long spanX = cx1 - cx0 + 1, spanY = cy1 - cy0 + 1;
+            if (spanX > chunks.Count || spanY > chunks.Count || spanX * spanY > chunks.Count)
+            {
+                foreach (var list in chunks.Values)
+                    for (int i = 0; i < list.Count; i++) output.Add(list[i]);
+                return;
+            }
+            for (int cx = (int)cx0; cx <= (int)cx1; cx++)
+            {
+                long hi = (long)cx << 32;
+                for (int cy = (int)cy0; cy <= (int)cy1; cy++)
+                {
+                    if (!chunks.TryGetValue(hi | (uint)cy, out var list)) continue;
+                    for (int i = 0; i < list.Count; i++) output.Add(list[i]);
+                }
+            }
+        }
+
+        static long ChunkKey(int cx, int cy) => (long)cx << 32 | (uint)cy;
+    }
+
+    static readonly RuleTable<GameArea, CorpseGrid> CorpseGrids = new();
+
+    internal static void CollectCorpsesNear(GameArea area, (int X, int Y) center,
+        double radius, double now, List<(uint Id, SpawnedMonster Corpse)> output, bool livingAlreadySynced = false)
+    {
+        output.Clear();
+        if (!livingAlreadySynced) area.SyncLivingMonsters();
+        if (!area.HasDeadMonsters) return;
+        var dead = area.SyncDeadMonsters(livingAlreadySynced: true);
+        if (dead.Count == 0) return;
+        if (dead.Count <= 24)
+        {
+            for (int i = 0; i < dead.Count; i++) output.Add(dead[i]);
+            return;
+        }
+        var grid = CorpseGrids.GetOrCreateValue(area);
+        grid.Sync(area, dead, now);
+        grid.Query(center, radius, output);
+    }
+
     static bool IsCorpse(SpawnedMonster m) =>
         m.Dead && m.Life == 0 && !m.CorpseConsumed && CorpseTypeAllowsUse(m);
 
@@ -349,30 +473,32 @@ public static partial class MonsterSkills
     internal static (uint Id, SpawnedMonster Corpse, (int X, int Y) At)? CorpseFor(Player player, SpawnedMonster m, MonsterAttack a, double now, bool cachedAreaLists)
     {
         if (a.Use is not { OnCorpse: true } use) return null;
-        if (!cachedAreaLists) player.Area.SyncLivingMonsters();
-        if (!player.Area.HasDeadMonsters) return null;
-        var dead = player.Area.SyncDeadMonsters(livingAlreadySynced: true);
-        if (dead.Count == 0) return null;
         var here = m.Walk.Position(now);
+        double maxSearch = Math.Max(a.Range, use.Reach);
+        var dead = new List<(uint Id, SpawnedMonster Corpse)>();
+        CollectCorpsesNear(player.Area, here, maxSearch, now, dead, livingAlreadySynced: cachedAreaLists);
+        if (dead.Count == 0) return null;
         var playerAt = player.Walk.Position(now);
         double near = Dist(here, playerAt);
         bool eats = a.Effect == BirdmanConsumeCorpse;
         bool raises = a.Effect is int effect && IsFleshrendRaise(effect);
+        bool spectre = a.Effect == MercenaryRaiseSpectre;
         bool offering = IsMercenaryOffering(a.Effect);
         (uint, SpawnedMonster, (int, int))? best = null;
         double bestDistance = double.MaxValue;
+        uint bestId = uint.MaxValue;
         for (int i = 0; i < dead.Count; i++)
         {
             var (id, corpse) = dead[i];
-            if (raises || eats ? !UsableHostileCorpse(corpse) : offering ? !MercenaryOfferingCorpse(corpse) : !IsCorpse(corpse)) continue;
+            if (spectre ? !MercenarySpectreCorpse(corpse, use) : raises || eats ? !UsableHostileCorpse(corpse) : offering ? !MercenaryOfferingCorpse(corpse) : !IsCorpse(corpse)) continue;
             var at = corpse.Walk.Position(now);
             double fromMonster = Dist(here, at), fromPlayer = Dist(at, playerAt);
             bool fits = use.Shape == MonsterSkillShape.Travel
                 ? fromMonster <= a.Range && fromPlayer < near - use.MinRange / 2
-                : fromMonster <= a.Range && (raises || offering || fromPlayer <= use.Reach);
-            double distance = offering ? fromMonster : fromPlayer;
-            if (!fits || distance >= bestDistance) continue;
-            (best, bestDistance) = ((id, corpse, at), distance);
+                : eats ? fromMonster <= use.Reach : fromMonster <= a.Range && (raises || offering || spectre || fromPlayer <= use.Reach);
+            double priority = eats || offering || spectre ? fromMonster : fromPlayer;
+            if (!fits || priority > bestDistance || (priority == bestDistance && id >= bestId)) continue;
+            (best, bestDistance, bestId) = ((id, corpse, at), priority, id);
         }
         return best;
     }
@@ -402,6 +528,7 @@ public static partial class MonsterSkills
         && BramblebackSkillReady(m, a.Effect, now)
         && (a.Effect != MercenaryTempestShield || ActiveSkillBuff(m, MercenaryTempestShield, now) is null)
         && (a.Effect != MercenaryWitheringStep || m.Effects[Stat.AffectedByElusive] == 0)
+        && (a.Effect is not int herald || MercenaryHeraldRow(herald) == 0 || ActiveSkillBuff(m, herald, now) is null)
         && (a.Effect != MercenaryTrarthusBladefall || MercenaryTrarthusReady(m, now))
         && (a.Effect != MercenarySpiderAspect || !MonsterSpiderAspectActive(m))
         && (!a.IsDischarge || HasAnyMonsterCharge(m))
@@ -413,6 +540,7 @@ public static partial class MonsterSkills
             || SyntheteVolatiles.CanUse(player, m, volatileEffect, now))
         && (!(a.Use?.Stats.GetValueOrDefault(Stat.RestoreSkillEsPct) > 0)
             || MonsterEnergyShieldOf(m) is var shield && shield.Current < shield.Max)
+        && (a.Effect != MercenaryRaiseSpectre || a.Use is { } spectralUse && CanRaiseMercenarySpectre(m, spectralUse, now))
         && (!IsMercenaryOffering(a.Effect) || MercenaryOfferingHasSummons(player.Area, id, cachedAreaLists))
         && (a.Use is not { OnCorpse: true } || a.Effect == ExileCorpseWarp || CanSwapToLivingTarget(a.Effect)
             || CorpseFor(player, m, a, now, cachedAreaLists) is not null)
@@ -613,7 +741,7 @@ public static partial class MonsterSkills
         {
             if (InGracePeriod(player) || m.Dead) return null;
             double now = Math.Max(ProjectileWorldTime(player), AreaTime(player));
-            outcome = CommitMonsterHitLocked(player, id, m, hit, now, player.Walk.Position(now), from, checkRange: true, sequence: seq);
+            outcome = CommitMonsterHitLocked(player, id, m, hit, now, player.Walk.Position(now), from, checkRange: true, sequence: seq, areaHit: true);
             return outcome?.HitPacket;
         }, $"0x01af monster 0x{id:x} hit on the player from ({from.X}, {from.Y})")) return;
         if (outcome is not null) await PresentMonsterHit(player, id, outcome);
@@ -657,7 +785,7 @@ public static partial class MonsterSkills
         if (auraEffect >= 0 && !effects.Contains(auraEffect)) effects = effects.Append(auraEffect);
         foreach (int effect in effects)
         {
-            if (effect < 0 || effect == MercenarySpiderAspect || !skills.IsAura(effect) || TemporaryExileAura(effect) || IsCastProximityShield(effect)) continue;
+            if (effect < 0 || effect == MercenarySpiderAspect || MercenaryHeraldRow(effect) != 0 || !skills.IsAura(effect) || TemporaryExileAura(effect) || IsCastProximityShield(effect)) continue;
             var auraStats = StatsOf(skills, effect, level).Stats;
             auraStats.Remove(Stat.BaseDealNoDamage);
             foreach (var (name, value) in auraStats) stats[name] = stats.GetValueOrDefault(name) + value;
@@ -710,6 +838,9 @@ public static partial class MonsterSkills
     {
         if (effectId == "ExilePhysicalDamageAura") return AuraCatalog.PrideBuffRow;
         if (effectId == "WrathMercenaryEncounter") return AuraCatalog.BuffRow("Wrath");
+        if (shape == MonsterSkillShape.Curse && effectId.EndsWith("Mercenary", StringComparison.Ordinal)
+            && effectId[..^"Mercenary".Length] is { } curse && CurseCatalog.All.ContainsKey(curse))
+            return CurseCatalog.All[curse].Buff;
         string family = Family(effectId);
         if (AuraCatalog.Supported(family)) return AuraCatalog.BuffRow(family);
         string snake = Snake(family);
@@ -1000,6 +1131,11 @@ public static partial class MonsterSkills
                 if (a.Effect == MercenaryConsecratedPathEffect)
                     await LayMercenaryConsecratedPathGround(player, id, m, action, target);
                 await PlaceWhirlingTrail(player, id, from, target, use.Stats, use.Seconds);
+                // before the strike: a slam that kills its target leaves its ground too
+                if (a.Effect is int leap) await LeaveLeapSlamGround(player, id, m, leap, target);
+                if (use.Stats.GetValueOrDefault(Stat.LeapSlamAlwaysKnockbackWithinRange) != 0)
+                    await DisplaceAtMonsterLeapSlam(player, id, m, action, from, target,
+                        (a.AreaRadius > 0 ? a.AreaRadius : LandingRadius) * m.Effects.AreaScaleFactor);
                 if (landingHit is { } landing)
                 {
                     if (await MonsterNativeCombatCues.TriggerGeometry(player, id, m, action, landing, target, seq))
@@ -1089,6 +1225,13 @@ public static partial class MonsterSkills
                     if (!selected.Monster.Dead && selected.Monster.Life > 0 && MonsterPresent(player, selected.Id, selected.Monster))
                         ApplyBuff(player, selected.Id, selected.Monster, id, use, a.Effect);
                 }
+                else if (a.Effect is int heraldEffect && MercenaryHeraldRow(heraldEffect) != 0)
+                    await SendMonsterAction(player, id, m, action, () =>
+                    {
+                        if (ActiveSkillBuff(m, heraldEffect, AreaTime(player)) is null)
+                            ApplyBuff(player, id, m, id, use, heraldEffect);
+                        return null;
+                    });
                 else if (a.Effect == MercenaryMoltenShell)
                     await SendMonsterAction(player, id, m, action, () =>
                     {
@@ -1125,6 +1268,12 @@ public static partial class MonsterSkills
                     }, null);
                 else if (a.Effect == 4885)
                     await AbyssalCry(player, id, m, use);
+                else if (a.Effect == MercenaryBattlemagesCry)
+                    await SendMonsterAction(player, id, m, action, () =>
+                    {
+                        ApplyMercenaryBattlemagesCry(player, id, m, use);
+                        return null;
+                    });
                 else if (IsCastProximityShield(a.Effect))
                     await SendMonsterAction(player, id, m, action, () =>
                     {
@@ -1164,8 +1313,27 @@ public static partial class MonsterSkills
                     if (use.SelfEnduranceCharges > 0 && MonsterPresent(player, id, m) && !m.Dead && m.Life > 0)
                         GrantMonsterChargeLocked(player.Area, id, m, ChargeType.Endurance, AreaTime(player), use.SelfEnduranceCharges);
                     ApplyBuff(player, id, m, id, use, a.Effect);
+                    // A warcry's buff also reaches the hostile monsters allied to the howler within the warcry's
+                    // radius (the warcry page: warcries buff the user and nearby allies). The radius is the warcry
+                    // base 60 scaled by the monster's own area stats, as the mercenary warcries read it.
+                    if (a.Effect is int warcry && SkillsFor(player).IsWarcry(warcry) && !SkillsFor(player).IsVariantOf(warcry, "abyssal_cry"))
+                    {
+                        var own = GolemData.Skill(SkillsFor(player), warcry, m.Level).Stats;
+                        double radius = NonPlayerSkillRadius(player, Game.WarcryRadius, own, spell: false, warcry, m.Effects.Stats);
+                        BuffNearbyAllies(player, id, m, use, warcry, radius);
+                    }
                     if (a.Effect is int auraEffect && TemporaryExileAura(auraEffect))
-                        BuffNearbyAllies(player, id, m, use, auraEffect, radius: 45);
+                    {
+                        var allyUse = use;
+                        if (auraEffect == MercenaryVaalGrace)
+                        {
+                            var allyStats = new Dictionary<uint, int>(use.Stats);
+                            allyStats.Remove(Stat.DamageTakenFromSuppressedHitsIsUnlucky);
+                            allyUse = use with { Stats = allyStats };
+                        }
+                        double radius = auraEffect is MercenaryVaalVitality or MercenaryVaalGrace ? use.Radius : 45;
+                        BuffNearbyAllies(player, id, m, allyUse, auraEffect, radius);
+                    }
                 }
                 break;
             case MonsterSkillShape.TargetDebuff when SyntheteMark.Handles(m.Variety, a.Effect):
@@ -1175,7 +1343,14 @@ public static partial class MonsterSkills
                     await SyntheteMark.Start(player, id, m, action, use);
                 break;
             case MonsterSkillShape.Curse:
-                await Curse(player, id, use);
+                if (a.Effect == MercenaryEnfeebleEffect)
+                    await SendMonsterAction(player, id, m, action, () =>
+                    {
+                        StartMercenaryEnfeebleAuraLocked(player, m);
+                        return null;
+                    }, null);
+                else
+                    await Curse(player, id, use);
                 break;
             case MonsterSkillShape.TargetDebuff:
                 double contactAt = AreaTime(player);
@@ -1269,11 +1444,39 @@ public static partial class MonsterSkills
         double duration = SkillDurationModifiers.Seconds(own.GetValueOrDefault(Stat.BaseSkillEffectDuration, 5500),
             key => monster.Effects[key], key => own.GetValueOrDefault(key));
         if (baseDpm <= 0 || duration <= 0) return;
-        int dpm = (int)Math.Clamp(Math.Round(monster.Mods.Effects.OverTime(baseDpm, DamageType.Fire)
-            * SigilEnemyDamageFactor(player, monster, AreaTime(player))), 1, int.MaxValue);
+        int dpm = Math.Max(1, MonsterGroundDamage(player, monster, baseDpm, DamageType.Fire));
         await PlaceHostileGround(player, id, fire, new Dictionary<uint, int> { [Stat.BaseFireDamageTakenPerMinute] = dpm },
             target, 14 * monster.Effects.AreaScaleFactor, duration);
     }
+
+    /// <summary>The burning ground or the caustic cloud that a leap slam leaves where it lands, whether or not somebody
+    /// stood there: the skill's own damage per minute, duration and radius (GrantedEffects 834 to 845).</summary>
+    static async Task LeaveLeapSlamGround(Player player, uint id, SpawnedMonster monster, int effect, (int X, int Y) at)
+    {
+        if (NativeMonsterSkillStats(SkillsFor(player), effect, monster.Level) is not { } own) return;
+        int fire = own.GetValueOrDefault(Stat.LeapSlamBaseGroundFireDamageToDealPerMinute);
+        int caustic = own.GetValueOrDefault(Stat.LeapSlamBaseCausticCloudDamageToDealPerMinute);
+        if (fire <= 0 && caustic <= 0) return;
+        double duration = SkillDurationModifiers.Seconds(own.GetValueOrDefault(Stat.BaseSkillEffectDuration),
+            key => monster.Effects[key], key => own.GetValueOrDefault(key));
+        double radius = SkillArea.Radius(own.GetValueOrDefault(Stat.ActiveSkillBaseAreaOfEffectRadius, 15),
+            key => own.GetValueOrDefault(key), spell: false) * monster.Effects.AreaScaleFactor;
+        if (duration <= 0 || radius <= 0) return;
+        if (fire > 0)
+            await Leave(GroundKindOf("Fire", own.GetValueOrDefault(Stat.GroundFireArtVariation)),
+                Stat.BaseFireDamageTakenPerMinute, MonsterGroundDamage(player, monster, fire, DamageType.Fire));
+        if (caustic > 0)
+            await Leave(GroundKindOf("CausticCloud", own.GetValueOrDefault(Stat.GroundCausticArtVariation)),
+                Stat.BaseChaosDamageTakenPerMinute, MonsterGroundDamage(player, monster, caustic, DamageType.Chaos));
+
+        Task Leave(GroundKind? kind, uint taken, int damage) => kind is not { } ground || damage <= 0 ? Task.CompletedTask
+            : PlaceHostileGround(player, id, ground, new Dictionary<uint, int> { [taken] = damage }, at, radius, duration);
+    }
+
+    // The damage per minute of a ground that a monster's skill leaves, with the monster's own modifiers.
+    static int MonsterGroundDamage(Player player, SpawnedMonster monster, int perMinute, DamageType type) =>
+        (int)Math.Clamp(Math.Round(monster.Mods.Effects.OverTime(perMinute, type)
+            * SigilEnemyDamageFactor(player, monster, AreaTime(player))), 0, int.MaxValue);
 
     static async Task LayMonsterSmokeMineCloud(Player player, uint id, SpawnedMonster monster, (int X, int Y) departure)
     {
@@ -1293,9 +1496,7 @@ public static partial class MonsterSkills
         var own = GolemData.Skill(SkillsFor(player), effect, monster.Level).Stats;
         int baseDamage = own.GetValueOrDefault(Stat.BaseFireDamageToDealPerMinute);
         if (baseDamage <= 0) return;
-        double outgoing = monster.Mods.Effects.OverTime(baseDamage, DamageType.Fire)
-            * SigilEnemyDamageFactor(player, monster, AreaTime(player));
-        int damage = (int)Math.Clamp(Math.Round(outgoing), 0, int.MaxValue);
+        int damage = MonsterGroundDamage(player, monster, baseDamage, DamageType.Fire);
         double duration = SkillDurationModifiers.Seconds(own.GetValueOrDefault(Stat.BaseSkillEffectDuration),
             key => monster.Effects[key], key => own.GetValueOrDefault(key));
         if (damage <= 0 || duration <= 0) return;
@@ -1415,6 +1616,11 @@ public static partial class MonsterSkills
         if (a.Effect is int effect && IsFleshrendRaise(effect))
         {
             await FleshrendRaise(player, id, m, action, corpseId, use);
+            return true;
+        }
+        if (a.Effect == MercenaryRaiseSpectre)
+        {
+            await RaiseMercenarySpectre(player, id, m, action, corpseId, use);
             return true;
         }
         bool offering = IsMercenaryOffering(a.Effect);
@@ -1851,7 +2057,7 @@ public static partial class MonsterSkills
         if (source < 0 || buffs is null) return;
         var phase = buffs.Active[source];
         buffs.Active.RemoveAt(source);
-        monster.BuffStats = Sum(buffs.Active.Select(b => b.Stats));
+        monster.BuffStats = ActiveBuffStats(buffs);
         if (BuffRows.GetValueOrDefault("phase_run") is > 0 and var row)
             player.Area.Buffs.Clear(id, row, id, tag: phase.Buff);
     }
@@ -1859,10 +2065,33 @@ public static partial class MonsterSkills
     internal static IReadOnlyDictionary<uint, int>? ActiveSkillBuff(SpawnedMonster monster, int effect, double now)
     {
         if (!AnyMonsterBuffs || !MonsterBuffs.TryGetValue(monster, out var buffs)) return null;
-        for (int i = buffs.Active.Count - 1; i >= 0; i--)
-            if (buffs.Active[i] is var buff && buff.Effect == effect && now < buff.Until)
-                return buff.Stats;
-        return null;
+        IReadOnlyDictionary<uint, int>? best = null;
+        foreach (var buff in buffs.Active)
+            if (buff.Effect == effect && now < buff.Until && (best is null || BuffStrength(buff.Stats) >= BuffStrength(best)))
+                best = buff.Stats;
+        return best;
+    }
+
+    static void ApplyMercenaryBattlemagesCry(Player player, uint id, SpawnedMonster source, MonsterSkillUse use)
+    {
+        double now = AreaTime(player);
+        if (MonsterDamageSuppressed(source, now)) return;
+        var own = GolemData.Skill(SkillsFor(player), MercenaryBattlemagesCry, source.Level).Stats;
+        int Get(uint stat) => own.GetValueOrDefault(stat);
+        int radius = MercenaryWarcryRadius(source, Get);
+        int power = MercenaryEnemyWarcryPower(player, source, now, source.Walk.Position(now), radius);
+        double seconds = SkillDurationModifiers.Seconds(Get(Stat.BaseSkillEffectDuration), key => source.Effects[key], Get);
+        double buffEffect = Math.Max(0, 1 + (source.Effects[Stat.WarcryBuffEffectPlusPct]
+            + source.Effects[Stat.BattlemagesCryBuffEffectPlusPct] + Get(Stat.SkillBuffEffectPlusPct)) / 100d);
+        if (seconds <= 0 || WarcryBuffStats("BattlemagesCry", power, buffEffect, Get) is not { } stats) return;
+        var cryUse = use with
+        {
+            BuffRow = BattlemagesCryBuffRow, Seconds = seconds, Stats = stats.ToDictionary(stat => stat.Key, stat => stat.Value),
+        };
+        ApplyBuff(player, id, source, id, cryUse, MercenaryBattlemagesCry);
+        // The cry also empowers the caster's hostile allies within its warcry radius (the wiki: grants the user and
+        // allies a critical strike chance buff), through the same BuffNearbyAllies the Empowering Howl uses.
+        BuffNearbyAllies(player, id, source, cryUse, MercenaryBattlemagesCry, radius);
     }
 
     static void ApplyBuff(Player player, uint id, SpawnedMonster m, uint caster, MonsterSkillUse use, int? effect)
@@ -1874,13 +2103,13 @@ public static partial class MonsterSkills
         buff = player.NextBuff++;
         until = AreaTime(player) + use.Seconds;
         buffs.Active.Add((buff, use.BuffRow, caster, use.Stats, until, effect));
-        if (effect == HailrakeArcticArmour)
+        if (LeavesArcticTrail(effect))
         {
             buffs.TrailAt = m.Walk.Position(AreaTime(player));
             buffs.TrailUntil = until;
             buffs.TrailSeconds = use.Seconds;
         }
-        m.BuffStats = Sum(buffs.Active.Select(b => b.Stats));
+        m.BuffStats = ActiveBuffStats(buffs);
         // Each use is a buff of its own (its tag), with its countdown and any definition-required tail/behaviour data.
         if (use.BuffRow > 0)
             player.Area.Buffs.Set(id, global::BuffRows.Spec(use.BuffRow, caster, use.Stats, use.Seconds, tag: buff));
@@ -1909,18 +2138,42 @@ public static partial class MonsterSkills
         await AreaDelay(player, use.Seconds);
         var entry = buffs.Active.Find(b => b.Buff == buff);
         buffs.Active.RemoveAll(b => b.Buff == buff);
-        m.BuffStats = buffs.Active.Count == 0 ? null : Sum(buffs.Active.Select(b => b.Stats));
+        m.BuffStats = buffs.Active.Count == 0 ? null : ActiveBuffStats(buffs);
         ushort row = entry.Row != 0 ? entry.Row : use.BuffRow;
         if (row > 0 && !player.Closed && !m.Dead && ReferenceEquals(area, player.Layout))
             player.Area.Buffs.Clear(id, row, entry.Caster != 0 ? entry.Caster : caster, tag: buff);
     }
 
-    static Dictionary<uint, int> Sum(IEnumerable<IReadOnlyDictionary<uint, int>> all)
+    // Compare the whole buff, including reductions, without letting the caster's animation timing decide.
+    static long BuffStrength(IReadOnlyDictionary<uint, int> stats)
     {
+        long strength = 0;
+        foreach (var (key, value) in stats)
+            if (key is not (Stat.BaseSpellCastTimeMs or Stat.VirtualBaseSpellCastTimeMs or Stat.HundredTimesCastsPerSecond))
+                strength += Math.Abs((long)value);
+        return strength;
+    }
+
+    static Dictionary<uint, int> ActiveBuffStats(Buffs buffs)
+    {
+        if (buffs.Active.Count == 1) return new(buffs.Active[0].Stats);
         Dictionary<uint, int> sum = [];
-        foreach (var stats in all)
-            foreach (var (name, value) in stats) sum[name] = sum.GetValueOrDefault(name) + value;
+        Dictionary<long, IReadOnlyDictionary<uint, int>> strongest = [];
+        foreach (var buff in buffs.Active)
+        {
+            // A definition is shared by its variants. Without one, group only copies of the same skill.
+            long? key = buff.Row != 0 ? buff.Row : buff.Effect is int effect ? (1L << 32) + effect : null;
+            if (key is not long k) { Add(buff.Stats); continue; }
+            if (!strongest.TryGetValue(k, out var best) || BuffStrength(buff.Stats) >= BuffStrength(best))
+                strongest[k] = buff.Stats;
+        }
+        foreach (var stats in strongest.Values) Add(stats);
         return sum;
+
+        void Add(IReadOnlyDictionary<uint, int> stats)
+        {
+            foreach (var (key, value) in stats) sum[key] = sum.GetValueOrDefault(key) + value;
+        }
     }
 
     // ---- Curses on the player -------------------------------------------------------------------------------------------

@@ -4,7 +4,8 @@ using System.Diagnostics;
 /// An area instance's world as one object the area owns: its entities and their data (stores), its timers, events,
 /// systems, input and output, and its randomness. Players are entities in it; connections are only the pipes their
 /// sessions use. The frame (<see cref="Step"/>) runs on the area's driver (AreaFrames), one area per worker at a time, so
-/// nothing in it is shared with another thread and nothing inside it locks. Parallel work inside a frame goes through
+/// frame-owned state needs no locks; cross-thread entry points such as <see cref="Defer"/>,
+/// <see cref="PreloadedObjectTypes"/>, and <see cref="Store{T}"/> synchronize. Parallel work inside a frame goes through
 /// AreaJobs. Modules add their stores, systems, events, timers and commands with themselves as the source, and Drop removes
 /// them all when the module unloads.
 /// </summary>
@@ -39,8 +40,15 @@ public sealed class GameArea(ulong seed) : IHasComponents
     public readonly AreaZones Zones = new(new AreaGrid());
     /// <summary>The area's awake monsters (and the players' minions in it) by object id.</summary>
     public MonsterTable Monsters => field ??= new(this);
-    /// <summary>Created, untargetable monsters waiting to emerge: their bodies exist before they rise into Monsters.</summary>
-    public readonly SortedDictionary<uint, SpawnedMonster> DormantMonsters = [];
+    /// <summary>Created, untargetable monsters waiting to emerge: their bodies exist before they rise into Monsters.
+    /// The field type is part of the published mod ABI; keep it <see cref="SortedDictionary{TKey, TValue}"/> even
+    /// though the instance is a <see cref="DormantMonsterTable"/>. Legacy writes through this base-typed field bypass
+    /// the subclass methods, so the table detects them when <see cref="DormantMonsterTable.Version"/> is read.</summary>
+    public readonly SortedDictionary<uint, SpawnedMonster> DormantMonsters = new DormantMonsterTable();
+    /// <summary>Revisioned view of <see cref="DormantMonsters"/> for code in this build: writes through it advance
+    /// <see cref="DormantMonsterTable.Version"/> immediately, and the version also observes direct legacy writes, so
+    /// remaining-monster and boss indexes refresh for both.</summary>
+    public DormantMonsterTable DormantRoster => (DormantMonsterTable)DormantMonsters;
     /// <summary>The area's other monsters waiting to emerge, and its emerge watch.</summary>
     public readonly EmergeGround EmergeGround = new();
     /// <summary>The monster types the area's clients were told (S→C 0x20 "Id@level"; a create of the type needs it).</summary>
@@ -85,10 +93,15 @@ public sealed class GameArea(ulong seed) : IHasComponents
     int deadSyncedVersion = -1;
     int deadSyncedLivingCount = -1;
     public int MonstersVersion;
+    public long MonsterMotionRevision { get; internal set; }
+
+    /// <summary>Notifies area motion caches (e.g. blocker frame samples) that a monster's sleep/motion state changed.</summary>
+    public void NoteMonsterMotion() => MonsterMotionRevision++;
 
     // Life reaching zero and the death flag can be committed on different steps. Neither changes table size.
     internal void MonsterLifeStateChanged(bool restored)
     {
+        MonsterMotionRevision++;
         deadSyncedCount = -1;
         if (restored) livingSyncedCount = -1; // compaction alone cannot put a recovered body back
     }
@@ -157,6 +170,9 @@ public sealed class GameArea(ulong seed) : IHasComponents
         return livingMonsters;
     }
 
+    /// <summary>Bumped whenever <see cref="SyncDeadMonsters"/> observes a dead-membership change.</summary>
+    public int DeadMonstersRevision;
+
     /// <summary>Dead monsters (corpses) in ascending object id order. Returns empty in O(1) when
     /// <see cref="HasDeadMonsters"/> is false; otherwise rebuilt lazily when monster count, version, or living count changes.</summary>
     public List<(uint Id, SpawnedMonster Monster)> SyncDeadMonsters(bool livingAlreadySynced = false)
@@ -166,7 +182,11 @@ public sealed class GameArea(ulong seed) : IHasComponents
         int livingCount = livingMonsters.Count;
         if (count <= livingCount)
         {
-            deadMonsters.Clear();
+            if (deadMonsters.Count > 0)
+            {
+                deadMonsters.Clear();
+                DeadMonstersRevision++;
+            }
             deadSyncedCount = count;
             deadSyncedVersion = MonstersVersion;
             deadSyncedLivingCount = livingCount;
@@ -192,6 +212,7 @@ public sealed class GameArea(ulong seed) : IHasComponents
             deadSyncedCount = count;
             deadSyncedVersion = version;
             deadSyncedLivingCount = livingCount;
+            DeadMonstersRevision++;
             return deadMonsters;
         }
         // Compact out any corpse whose public Dead field was cleared directly (or whose life was restored).
@@ -211,27 +232,51 @@ public sealed class GameArea(ulong seed) : IHasComponents
                 transitionalMonsters.Add(m);
             }
         }
-        if (write < n) deadMonsters.RemoveRange(write, n - write);
+        if (write < n)
+        {
+            deadMonsters.RemoveRange(write, n - write);
+            DeadMonstersRevision++;
+        }
         return deadMonsters;
     }
     /// <summary>Where the walkers stand, by grid cell (AreaGrid): set by the movement phase each frame, and a monster as it
     /// joins the area.</summary>
     public AreaGrid Grid => Zones.Grid;
 
-    /// <summary>How far a walker may have gone since the movement phase put it in its cell: queries reach this much further,
-    /// and the caller keeps its exact test.</summary>
+    /// <summary>Extra margin for near queries. NearWalkers also includes paths that can exceed it.</summary>
     public const int WalkSlack = 8;
+
+    // Historical effects can replay an instant older than the grid's last retained walk.
+    public void CollectNearbyMonsters((int X, int Y) at, double radius, double when, List<EntityId> into)
+    {
+        if (when >= Grid.HistoryStart) Grid.NearWalkers(at, (int)Math.Ceiling(radius) + WalkSlack, into);
+        else foreach (uint id in Monsters.Keys) into.Add(new(id));
+    }
 
     /// <summary>The living monsters whose body may reach within <paramref name="radius"/> of <paramref name="at"/>, in id
     /// order (as the table's): the few grid cells the radius covers (AreaGrid), never a pass over every monster. A query
-    /// for hits, aggro, collision and anything else near a point; the caller keeps its exact distance test.</summary>
-    public IEnumerable<KeyValuePair<uint, SpawnedMonster>> MonstersNear((int X, int Y) at, double radius)
+    /// for hits, aggro, collision and anything else near a point; the caller keeps its exact distance test. Monsters marked
+    /// <see cref="SpawnedMonster.NonTargetable"/> are left out unless <paramref name="includeNonTargetable"/> asks for the
+    /// physical bodies too (collision and resync checks).</summary>
+    public IEnumerable<KeyValuePair<uint, SpawnedMonster>> MonstersNear((int X, int Y) at, double radius) =>
+        MonstersNear(at, radius, Time, includeNonTargetable: false);
+
+    /// <summary>As <see cref="MonstersNear((int X, int Y), double)"/>, optionally including monsters that are only bodies
+    /// for collision/resync (<see cref="SpawnedMonster.NonTargetable"/>).</summary>
+    public IEnumerable<KeyValuePair<uint, SpawnedMonster>> MonstersNear((int X, int Y) at, double radius, bool includeNonTargetable) =>
+        MonstersNear(at, radius, Time, includeNonTargetable);
+
+    public IEnumerable<KeyValuePair<uint, SpawnedMonster>> MonstersNear((int X, int Y) at, double radius, double when) =>
+        MonstersNear(at, radius, when, includeNonTargetable: false);
+
+    public IEnumerable<KeyValuePair<uint, SpawnedMonster>> MonstersNear((int X, int Y) at, double radius, double when, bool includeNonTargetable)
     {
         var near = new List<EntityId>();
-        Grid.Near(at, (int)Math.Ceiling(radius) + WalkSlack, near);
+        CollectNearbyMonsters(at, radius, when, near);
         near.Sort();
         foreach (var id in near)
-            if (Monsters.TryGetValue(id.Value, out var m)) yield return new(id.Value, m);
+            if (Monsters.TryGetValue(id.Value, out var m) && (includeNonTargetable || !m.NonTargetable))
+                yield return new(id.Value, m);
     }
 
     public IEnumerable<KeyValuePair<uint, SpawnedMonster>> MonstersNear((double X, double Y) at, double radius) =>
@@ -239,7 +284,9 @@ public sealed class GameArea(ulong seed) : IHasComponents
     public AreaTimers Timers => timers ??= new(Entities);
     AreaTimers? timers;
 
-    readonly Dictionary<(Type, object), (object Store, object? Source)> stores = [];
+    readonly record struct AreaStoreEntry(Type Type, object Key, object Store, object? Source);
+    AreaStoreEntry[] stores = [];
+    readonly object storesLock = new();
     readonly System.Collections.Concurrent.ConcurrentQueue<Action<GameArea>> deferred = new();
 
     /// <summary>Runs <paramref name="work"/> at the start of the area's next frame, on its frame (any thread may ask): a
@@ -257,14 +304,28 @@ public sealed class GameArea(ulong seed) : IHasComponents
     public string LastStepParts { get; private set; } = "";
     static double Ms(long from, long to) => (to - from) * 1000.0 / Stopwatch.Frequency;
 
-    /// <summary>The area's store of <typeparamref name="T"/> under <paramref name="key"/> (made the first time).</summary>
+    /// <summary>The area's store of <typeparamref name="T"/> under <paramref name="key"/> (made the first time).
+    /// Store lookup, creation, and entity entries are thread-safe across off-frame connection loops and the frame
+    /// driver; callers remain responsible for synchronizing mutable values kept inside a store.</summary>
     public Store<T> Store<T>(object key, object? source = null)
     {
-        if (stores.TryGetValue((typeof(T), key), out var found)) return (Store<T>)found.Store;
-        var store = new Store<T>();
-        Entities.Track(store);
-        stores[(typeof(T), key)] = (store, source);
-        return store;
+        var type = typeof(T);
+        foreach (var entry in Volatile.Read(ref stores))
+            if (entry.Type == type && Equals(entry.Key, key))
+                return (Store<T>)entry.Store;
+        lock (storesLock)
+        {
+            foreach (var entry in stores)
+                if (entry.Type == type && Equals(entry.Key, key))
+                    return (Store<T>)entry.Store;
+            var store = new Store<T>();
+            Entities.Track(store);
+            var next = new AreaStoreEntry[stores.Length + 1];
+            stores.CopyTo(next, 0);
+            next[^1] = new(type, key, store, source);
+            Volatile.Write(ref stores, next);
+            return store;
+        }
     }
 
     /// <summary>Randomness for <paramref name="id"/> in this frame (AreaRandom).</summary>
@@ -330,11 +391,25 @@ public sealed class GameArea(ulong seed) : IHasComponents
         Commands.Drop(source);
         Timers.Drop(source);
         Zones.Drop(source);
-        foreach (var (key, value) in stores.ToArray())
-            if (ReferenceEquals(value.Source, source))
+        lock (storesLock)
+        {
+            var current = stores;
+            if (current.Length == 0) return;
+            List<AreaStoreEntry>? kept = null;
+            for (int i = 0; i < current.Length; i++)
             {
-                stores.Remove(key);
-                Entities.Untrack((IEntityStore)value.Store);
+                if (ReferenceEquals(current[i].Source, source))
+                {
+                    if (kept is null)
+                    {
+                        kept = new List<AreaStoreEntry>(current.Length - 1);
+                        for (int j = 0; j < i; j++) kept.Add(current[j]);
+                    }
+                    Entities.Untrack((IEntityStore)current[i].Store);
+                }
+                else kept?.Add(current[i]);
             }
+            if (kept is not null) Volatile.Write(ref stores, [.. kept]);
+        }
     }
 }

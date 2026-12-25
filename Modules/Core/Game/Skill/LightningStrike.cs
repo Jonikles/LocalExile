@@ -249,15 +249,12 @@ static partial class Game
         }
         return use with
         {
-            Payload = shot with
+            // Also scales the captured source's factors: a hit rebuilt against its target keeps the repeat's "more".
+            Payload = shot.ScaleHitAndAilmentDamage(more) with
             {
                 // The exclusion travels with this volley. A different strike's bolts may hit this enemy.
                 ExcludedTarget = contact.Excluded,
                 AccuracyProfile = hit && shot.AccuracyProfile is { } accuracy ? accuracy with { CannotBeEvaded = true } : shot.AccuracyProfile,
-                Hit = shot.Hit.Scale(more),
-                Ignite = RepeatAilment(shot.Ignite, more),
-                Bleed = RepeatAilment(shot.Bleed, more),
-                Poison = RepeatAilment(shot.Poison, more),
             }
         };
     }
@@ -287,7 +284,8 @@ static partial class Game
     static void CommitScheduledMeleeHit(ProjectileSession session, uint id, SpawnedMonster monster,
         MonsterHit hit, int damage, bool critical, StunHit stun, ushort sequence, string label, bool settleKill,
         byte hitCode, SpawnedMonster.NativeKnockback? knockback, bool actionHit,
-        (uint Id, (int X, int Y) At)? proxyActor, bool playerKill, bool meleeKill, IReadOnlyDictionary<uint, int>? skillStats)
+        (uint Id, (int X, int Y) At)? proxyActor, bool playerKill, bool meleeKill, IReadOnlyDictionary<uint, int>? skillStats,
+        byte actionByte = 0, byte skillIndex = 0)
     {
         var player = session.Player;
         double now = session.Runtime.Now / (double)ProjectileRuntime.QuantaPerSecond;
@@ -307,7 +305,8 @@ static partial class Game
             ApplyNativeKnockback(knockback ?? TakeNativeKnockbackLocked(monster), ref flags, ref kind, ref angle,
                 out ushort u3c, out ushort u3e);
             // World records, as a projectile's hit: the copy for a party member gets its key renamed only on a declared record.
-            session.World(actor.Id, InstanceProtocol.ActionHit(actor.Id, sequence, id, flags: flags,
+            session.World(actor.Id, InstanceProtocol.ActionHit(actor.Id, sequence, id,
+                actionByte: actionByte, skillIndex: skillIndex, flags: flags,
                 kind: kind, code: hitCode, angle: angle, u3c: u3c, u3e: u3e,
                 orderKey: order.Key, checkpoint: order.Hit));
             session.World(id, InstanceProtocol.LifeUpdate(id, hit.Life, orderKey: order.Key, checkpoint: order.Life),

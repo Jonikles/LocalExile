@@ -148,6 +148,18 @@ public sealed class HarvestCrafting
     }
 
     public IReadOnlyList<Recipe> All => _data.All;
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ItemCatalog, IReadOnlyList<Recipe>> EnchantRecipes = new();
+
+    /// <summary>The station's enchantments for this item, for the item crafter's catalog.</summary>
+    public static IEnumerable<ItemEnchanting> Enchantings(ItemCatalog catalog, Item item)
+    {
+        if (catalog.ByHash(item.TypeHash) is not { Supported: true, Unmodifiable: false } type) yield break;
+        var recipes = EnchantRecipes.GetValue(catalog, c =>
+            [.. new HarvestCrafting(c, new ItemRolls(c)).All.Where(r => r.Operation == Operation.AddEnchant && r.InMode(hardMode: false))]);
+        yield return new("Harvest", [.. recipes.Where(r => r.AllowedClasses.Contains(type.Class))
+            .Select(r => catalog.Mods.ById(r.EnchantModId!)).OfType<ModCatalog.Mod>()]);
+    }
+
     public Recipe? ByHash(ushort hash) => _data.ByHash.GetValueOrDefault(hash);
 
     /// <summary>Computes the effective lifeforce/Sacred/Rancour cost for applying <paramref name="recipe"/> to
@@ -784,7 +796,7 @@ public sealed class HarvestCrafting
         {
             if (row.IntOrNull("EssenceTypeKey") is int et && et == notEssenceRow) continue;
             if (row.IntOrNull("BaseItemTypesKey") is not int baseRow ||
-                catalog.Row(baseRow) is not { Supported: true } type) continue;
+                catalog.Row(baseRow) is not { Supported: true } type || ItemDrops.IsRetired(type.Id)) continue;
             int level = row.Int("Level");
             if (!byTier.TryGetValue(level, out var list)) byTier[level] = list = [];
             if (list.All(x => x.Hash != type.Hash)) list.Add(type);

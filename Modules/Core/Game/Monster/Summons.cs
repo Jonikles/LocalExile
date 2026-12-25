@@ -70,27 +70,24 @@ public static partial class Game
         var wornMap = CharacterSaves.SkillCosmetics(string.IsNullOrEmpty(character) ? "Exile" : character);
         foreach (var (key, worn) in wornMap)
         {
-            if (CharacterSaves.SkillCosmeticGem(key) != gemHash || Mtx.Resolve(worn) is not { } record) continue;
+            if (CharacterSaves.SkillCosmeticGem(key) != gemHash || Mtx.Resolve(worn) is not { } record
+                || SavedSkillEffect(player, gemHash, key, record.MtxTypeHash) is not { } fx) continue;
             if (record.MtxTypeHash == AlternateRaiseSpectreMtxHash)
                 return (true, SpectreVisualRowById("spectre_alternate"));
-            if (MtxEffects.Of(record.MtxTypeHash) is { } fx)
+            int art = fx.Stats.LastOrDefault(s => s.Stat == Stat.SkillArtVariation).Value;
+            string? visualId = art switch
             {
-                int art = fx.Stats.FirstOrDefault(s => s.Stat == Stat.SkillArtVariation).Value;
-                string? visualId = art switch
-                {
-                    1 => "black_spectres",
-                    2 => "cultist_spectres",
-                    4 => "celestial_spectres",
-                    5 => "arcane_spectres",
-                    6 => "stygian_spectres",
-                    7 => "darkwood_spectres",
-                    8 => "oblivion_spectres",
-                    9 => "onyx_oblivion_spectres",
-                    _ => null,
-                };
-                return (true, visualId is null ? null : SpectreVisualRowById(visualId));
-            }
-            return (true, null);
+                1 => "black_spectres",
+                2 => "cultist_spectres",
+                4 => "celestial_spectres",
+                5 => "arcane_spectres",
+                6 => "stygian_spectres",
+                7 => "darkwood_spectres",
+                8 => "oblivion_spectres",
+                9 => "onyx_oblivion_spectres",
+                _ => null,
+            };
+            return (true, visualId is null ? null : SpectreVisualRowById(visualId));
         }
         return (false, null);
     }
@@ -178,12 +175,12 @@ public static partial class Game
             var artIdByGrantedEffect = new Dictionary<int, string>();
             foreach (var row in ClientTables.Table("SkillArtVariations"))
             {
-                if (row.Ints("MonsterVarieties") is not [int mvArtRow, ..]
+                if (SkillCatalog.ReadSkillArtLinks(row, "MonsterVarieties") is not [int mvArtRow, ..]
                     || !mvArtIdByRow.TryGetValue(mvArtRow, out string? artId))
                     continue;
-                foreach (int activeSkill in row.Ints("ActiveSkill"))
+                foreach (int activeSkill in SkillCatalog.ReadSkillArtLinks(row, "ActiveSkill"))
                     artIdByActiveSkill.TryAdd(activeSkill, artId);
-                foreach (int grantedEffect in row.Ints("GrantedEffect"))
+                foreach (int grantedEffect in SkillCatalog.ReadSkillArtLinks(row, "GrantedEffect"))
                     artIdByGrantedEffect.TryAdd(grantedEffect, artId);
             }
             var artIdByEffectId = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1200,6 +1197,8 @@ public static partial class Game
                 var retainedAura = replacement is null ? null
                     : player.Minions.All.FirstOrDefault(minion => minion.Id == replacement.Old.Id)?.OwnerAura;
                 fighter.Id = id; fighter.Monster = monster;
+                if (definition.Family == "RagingSpirit")
+                    monster.Walk = NewOwnedMinionWalk(player, fighter, monster.Walk.Position(committed), monster.Walk.Speed);
                 monster.DamageImmune = damageImmune;
                 if (replacement is not null)
                     TransferIncomingReplacementStateLocked(player, replacement.Old, fighter, committed);
@@ -1246,6 +1245,16 @@ public static partial class Game
                     GolemReserveLocked(player, fighter, fall, 0, null, aim, AreaTime(player));
                 if (!pools.Fatal && replacement is { Old.Definition.Kind: "Absolution" } && definition.Family == "VaalAbsolution")
                     BeginAscendedAbsolutionEmergeLocked(player, fighter, committed);
+                if (newlySummoned && !arrival && !pools.Fatal && definition.Id is "RaiseZombie" or "SummonSkeletons"
+                    && Emerges.SkillId is ushort emerge && Emerges.ClipIndex(variety) is not null)
+                {
+                    var at = monster.Walk.Position(committed);
+                    double seconds = Emerges.Seconds(variety);
+                    monster.BusyUntil = Math.Max(monster.BusyUntil, committed + seconds);
+                    EmergeStartsLocked(player, monster, seconds);
+                    player.Minions.OutputQueue.Add(new(InstanceProtocol.ActionStartedNow(id, at.X, at.Y, at.X, at.Y,
+                        emerge, monster.NextSequence(), 0x0800, id), "Summon emergence", id, monster, WorldId: id));
+                }
                 player.Minions.StatRevision++;
                 SkillDynamic.MarkChanged(player, (1UL << (int)SkillDynamicKey.LivingSpectres) | (1UL << (int)SkillDynamicKey.VaalMinionRoster));
                 MarkPlayerStats(player, PlayerStatStep.Sources);
@@ -1426,9 +1435,14 @@ public static partial class Game
 
     static readonly ConcurrentDictionary<uint, TemporarySummonTransfer> CarriedTemporarySummons = new();
 
+    /// <summary>Delve_Main embeds the old Delve_Hub encampment as its Hub sub-area; the Delve module grants
+    /// ThisIsMyHideout only there, so temporary minions keep the old Hub exclusion without excluding the mine.</summary>
+    static bool InDelveEmbeddedHub(Player player) =>
+        player.Layout.Id == "Delve_Main" && GameEvents.HasAreaQuestFlag(player, Quests.ThisIsMyHideout);
+
     /// <summary>Whether an area is a combat zone that allows temporary following minions to carry across transitions
-    /// (excludes towns, hideouts, and non-combat hubs such as Kingsmarch, Menagerie, Delve Hub, Rogue Harbour, Sanctum
-    /// Foyer, Monastery of the Keepers, and Aspirants' Plaza).</summary>
+    /// (excludes towns, hideouts, and non-combat hubs such as Kingsmarch, Menagerie, Delve Hub / Delve_Main's embedded
+    /// Hub, Rogue Harbour, Sanctum Foyer, Monastery of the Keepers, and Aspirants' Plaza).</summary>
     public static bool IsCombatAreaForTemporaryMinions(ushort areaHash, string? areaId = null)
     {
         if (WaypointCatalog.Areas.IsTown(areaHash) || HideoutCatalog.ByArea(areaHash) is not null)
@@ -1458,7 +1472,7 @@ public static partial class Game
         if (player.Closed || player.PlayerLife == 0) return;
         foreach (var (old, entry) in CarriedTemporarySummons)
             if (DateTime.UtcNow - entry.At > TimeSpan.FromMinutes(5)) CarriedTemporarySummons.TryRemove(old, out _);
-        if (InTown(player) || !IsCombatAreaForTemporaryMinions(player.Layout.Hash, player.Layout.Id))
+        if (InTown(player) || InDelveEmbeddedHub(player) || !IsCombatAreaForTemporaryMinions(player.Layout.Hash, player.Layout.Id))
             return;
         if (player.TransferredTo is (ushort destinationArea, _)
             && !IsCombatAreaForTemporaryMinions(destinationArea))
@@ -1519,7 +1533,7 @@ public static partial class Game
         if (!CarriedTemporarySummons.TryRemove(new KeyValuePair<uint, TemporarySummonTransfer>(player.Ticket, entry)))
             return;
         if (DateTime.UtcNow - entry.At > TimeSpan.FromMinutes(5)
-            || InTown(player) || !IsCombatAreaForTemporaryMinions(player.Layout.Hash, player.Layout.Id))
+            || InTown(player) || InDelveEmbeddedHub(player) || !IsCombatAreaForTemporaryMinions(player.Layout.Hash, player.Layout.Id))
             return;
         foreach (var carried in entry.Minions)
         {
@@ -1642,7 +1656,7 @@ public static partial class Game
         }
         if (!state.Restored && player.PlayerLife > 0 && !await TryRestoreSummons(player, state)) return;
         await SyncAnimatedGuardianPanel(player);
-        if (state.Fighters.Count == 0 && state.HolyBuff == 0)
+        if (state.Fighters.Count == 0 && state.HolyRegenerations.Count == 0)
         {
             if (HasPendingCorpsePactAura(player))
                 using (ProjectileMutation(player))
@@ -1660,11 +1674,8 @@ public static partial class Game
         {
             if (!CurrentGameWork || player.Closed || player.LeavingArea || player.Paused) return;
             CorpsePactAuraTickLocked(player, now);
-            if (state.HolyBuff != 0 && now >= state.HolyRegenerationUntil)
-            {
-                player.Area.Buffs.ClearRow(player.Id, 1181);
-                state.HolyBuff = 0; state.HolyRegenerationPerMinute = 0; player.Minions.StatRevision++;
-            }
+            if (state.VisibleHolyRegeneration is { } holy && now >= holy.Until)
+                UpdateHolyRegenerationLocked(player, now);
             var playerStats = player.PlayerLife > 0 && now >= state.RefreshAt && state.Fighters.Count > 0
                 ? CharacterPlayerStats(player) : null;
             if (playerStats is not null)
