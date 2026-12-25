@@ -126,8 +126,9 @@ static class HeistTrip
             if (!LevelGenerator.ProvidesLayout(HeistTables.HeistPluginId, state)) return null;
             // The league category is league-wide and already frozen on the player's instance, as in Prepare.
             int category = p.Instance.LeagueCategory(() => LeagueCategory.None);
-            uint seed = ServerLevels.PlayableSeed(area, plan.Seed, level,
-                AreaTransitionCatalog.HashOf(area) is { } hash ? HeistTables.WingAreaStats(hash) : null, category, [(plugin, state)], hardMode);
+            var stats = new Dictionary<uint, int>();
+            AddLeagueAndWingStats(p, area, stats);
+            uint seed = ServerLevels.PlayableSeed(area, plan.Seed, level, stats, category, [(plugin, state)], hardMode);
             if (!Ready(ServerLevels.For(area, seed, level), plan)) return null;
             return ticket;
         }
@@ -142,6 +143,15 @@ static class HeistTrip
         return state;
     }
 
+    // The league-wide flag is already frozen on the instance the player stands in.
+    static void AddLeagueAndWingStats(Player player, string area, Dictionary<uint, int> stats)
+    {
+        if (player.Instance.KeptAreaStats?.GetValueOrDefault(Stat.MapDeepwaterLeague) is > 0 and var deepwater)
+            stats[Stat.MapDeepwaterLeague] = deepwater;
+        if (AreaTransitionCatalog.HashOf(area) is { } hash && HeistTables.WingAreaStats(hash) is { } own)
+            foreach (var (stat, value) in own) stats[stat] = stats.GetValueOrDefault(stat) + value;
+    }
+
     // On the frame: the generation inputs read from the player and the Harbour. The returned work builds the level and
     // touches neither, so it runs off the message loop.
     static Func<uint?> Prepare(Player player, HeistContractPlan plan, MapMods mods, ushort plugin, byte[] state)
@@ -150,11 +160,7 @@ static class HeistTrip
         // a white contract gets map_device_type. Reserving an empty context forces a new
         // terrain seed at admission. Don't run instance hooks a second time at the Harbour.
         var stats = ComposeMapAreaStats(mods, 0, new Dictionary<uint, int>(), new HashSet<string>(), -1);
-        // The league-wide flag and category are already frozen on the Harbour.
-        if (player.Instance.KeptAreaStats?.GetValueOrDefault(Stat.MapDeepwaterLeague) is > 0 and var deepwater)
-            stats[Stat.MapDeepwaterLeague] = deepwater;
-        if (AreaTransitionCatalog.HashOf(plan.Area) is { } hash && HeistTables.WingAreaStats(hash) is { } own)
-            foreach (var (stat, value) in own) stats[stat] = stats.GetValueOrDefault(stat) + value;
+        AddLeagueAndWingStats(player, plan.Area, stats);
         int category = player.Instance.LeagueCategory(() => LeagueCategory.None);
         bool hardMode = LeagueFor(player).HardMode;
         return () =>
