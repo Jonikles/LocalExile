@@ -86,7 +86,8 @@ static partial class HeistWingGuards
         if ((soldier.Refresh -= dt) <= 0)
         {
             soldier.Refresh = 0.25;
-            SupportRogue(player, soldier.Id, soldier.Support!, null);
+            await SupportRogue(player, soldier.Id, soldier.Support!, null);
+            if (player.Closed || player.LeavingArea || player.Instance != instance) return;
         }
         await FollowRogue(player, leader, soldier.Id, recover: false);
     }

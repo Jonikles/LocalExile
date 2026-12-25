@@ -389,8 +389,12 @@ public static class HeistPlanning
             replaced = items.Add(HeistTables.BlueprintMissionRow, bpEntry.X, bpEntry.Y, confirmedItem);
         });
 
-        // No client message names a Blueprint that cannot be built: it stays unconfirmed.
-        if (failed) return true;
+        // A Blueprint that cannot be built stays unconfirmed, with the same message as at departure.
+        if (failed)
+        {
+            await HeistModule.SendBackendError(player, HeistModule.MapDeviceCreateInstanceFailed, "MapDeviceCreateInstanceFailed (blueprint)");
+            return true;
+        }
         if (replaced is null) return true;
 
         await PlayerOf(player).Send(
@@ -490,9 +494,12 @@ public static class HeistPlanning
             await SendItemError(player, ItemErrorCantAffordMission, $"ItemErrorCantAffordMission ({cost} Markers)");
             return true;
         }
-        // A layout that cannot be built has no client message: nothing is taken.
+        // Nothing is taken for a layout that cannot be built. The client has no Heist message for it: Estimated.
         if (!await HeistTrip.Start(module, player, plan, entry, cost, stats, rogues))
+        {
             module.Log($"{CharacterName(player)}: Heist layout unavailable for {plan.Area}");
+            await HeistModule.SendBackendError(player, HeistModule.MapDeviceCreateInstanceFailed, "MapDeviceCreateInstanceFailed");
+        }
         return true;
     }
 

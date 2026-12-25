@@ -1,3 +1,4 @@
+using System.Globalization;
 using GameServer.Core;
 using GameServer.Core.Protocol.Instance;
 
@@ -14,10 +15,8 @@ static partial class HeistWingGuards
         // The allied fighters holding this cast's Combat-Ready, and until when.
         public double BuffedUntil;
         public List<uint> Buffed = [];
-        // Niles' conversion: the enemy his cast aims at, then the enemy fighting for the crew and when it dies.
+        // The enemy Niles' cast aims at. Once converted it is kept in the instance (Converted).
         public uint ConvertTarget;
-        public uint Converted;
-        public double ConvertedUntil;
     }
 
     // A string owner stays the same object across a module reload, so a reload
@@ -87,7 +86,7 @@ static partial class HeistWingGuards
             skills.CastTimeMs(effect) / 1000d, skills.CooldownMs(effect, 1) / 1000d);
     }
 
-    static void SupportCrew(Player player, HeistContractPlan plan, Duty duty, double dt)
+    static async Task SupportCrew(Player player, HeistContractPlan plan, Duty duty, double dt)
     {
         if ((duty.Refresh -= dt) > 0) return;
         duty.Refresh = CrewTick;
@@ -96,25 +95,27 @@ static partial class HeistWingGuards
             HeistCrew.Bonus(player, plan, Stat.HeistNpcDisplayHuckCombat, hired) != 0 ? Huck(player) : null,
             Niles(player, hired)))
             .Where(s => s.Aura != null || s.Huck != null || s.Niles != null).ToArray();
+        var instance = player.Instance;
         foreach (var support in duty.Crew)
-            SupportRogue(player, CompanionId(player, plan, support.Rogue), support, plan.WingIndex);
+        {
+            await SupportRogue(player, CompanionId(player, plan, support.Rogue), support, plan.WingIndex);
+            if (player.Closed || player.LeavingArea || instance != player.Instance) return;
+        }
     }
 
-    static void SupportRogue(Player player, uint id, Support support, int? wing)
+    static async Task SupportRogue(Player player, uint id, Support support, int? wing)
     {
         double now = AreaTime(player);
         // Expire Combat-Ready before the body check, so it still ends once Huck is dead or gone.
         if (support.BuffedUntil > 0 && now >= support.BuffedUntil) EndCombatReady(player, support);
-        // Dies on the last crew tick before the conversion would hand the enemy back to its own side.
-        if (support.Converted != 0 && now >= support.ConvertedUntil - CrewTick)
-        {
-            _ = KillConverted(player, support.Converted);
-            support.Converted = 0;
-        }
         if (!player.Area.Monsters.TryGetValue(id, out var ally) || ally.Dead) return;
         if (support.Aura is { Allies: { } allies }) SyncAllyNpcAura(player, id, ally, allies, now);
         else if (support.Aura is { } aura) SyncAllyNpcPride(player, id, ally, aura.Radius, aura.Min, aura.Max, now);
-        if (support.Niles is { } conversion) ConvertEnemy(player, id, ally, conversion, support, now);
+        if (support.Niles is { } conversion && wing is { } index)
+        {
+            await ConvertEnemy(player, id, ally, conversion, support, index, now);
+            return;
+        }
 
         // Huck plays his warcry (HeistHuckGrantBuff, a MasterGrantBuff action)
         // and the buff lands at the end of its cast time. Keep the cooldown on
@@ -146,7 +147,8 @@ static partial class HeistWingGuards
 
     // Niles casts at the nearest enemy that can be converted; at the end of the cast it turns
     // to the crew's side (the Conversion Trap rules: no uniques, no invulnerable or immune monsters).
-    static void ConvertEnemy(Player player, uint id, SpawnedMonster ally, Conversion conversion, Support support, double now)
+    static async Task ConvertEnemy(Player player, uint id, SpawnedMonster ally, Conversion conversion, Support support,
+        int wing, double now)
     {
         if (support.CastAt > 0)
         {
@@ -155,16 +157,17 @@ static partial class HeistWingGuards
             uint target = support.ConvertTarget;
             support.ConvertTarget = 0;
             if (!player.Area.Monsters.TryGetValue(target, out var enemy) || !Convertible(enemy)) return;
-            support.Converted = target;
-            support.ConvertedUntil = now + conversion.Duration;
+            player.Instance.ContentState[Converted(wing)] =
+                FormattableString.Invariant($"{target} {now + conversion.Duration}");
             Console.WriteLine($"[heist] Niles 0x{id:x} converts 0x{target:x} for {conversion.Duration:0.#} s");
-            _ = MakeMonsterAlly(player, target, conversion.Duration);
+            await MakeMonsterAlly(player, target, conversion.Duration);
             return;
         }
-        if (support.Converted != 0 || now < ally.KitReadyAt.GetValueOrDefault(conversion.Effect) || now < ally.BusyUntil
+        if (player.Instance.ContentState.ContainsKey(Converted(wing)) || now < ally.KitReadyAt.GetValueOrDefault(conversion.Effect) || now < ally.BusyUntil
             || !ally.Aggro || player.Minions.Attacks.ContainsKey(id)) return;
         var from = ally.Walk.Position(now);
         uint pick = 0;
+        var at = from;
         long best = (long)ConversionRange * ConversionRange;
         foreach (var (enemyId, enemy) in player.Area.MonstersNear(from, ConversionRange))
         {
@@ -173,7 +176,7 @@ static partial class HeistWingGuards
             long dx = pos.X - from.X, dy = pos.Y - from.Y;
             if (dx * dx + dy * dy > best) continue;
             best = dx * dx + dy * dy;
-            pick = enemyId;
+            (pick, at) = (enemyId, pos);
         }
         if (pick == 0 || ally.SkillIds.FirstOrDefault(s => s.Effect == conversion.Effect).Id is not (> 0 and var skill)) return;
         ally.KitReadyAt[conversion.Effect] = now + conversion.Cooldown;
@@ -181,9 +184,8 @@ static partial class HeistWingGuards
         support.ConvertTarget = pick;
         ally.BusyUntil = support.CastAt;
         ally.Walk.Order(from.X, from.Y, now);
-        var at = player.Area.Monsters[pick].Walk.Position(now);
         // An instant action, as Huck's warcry (SupportRogue): an ordered action can freeze the rogue's pose.
-        _ = SendWorldRecord(player, id, InstanceProtocol.InstantAction(id, skill, at.X, at.Y),
+        await SendWorldRecord(player, id, InstanceProtocol.InstantAction(id, skill, at.X, at.Y),
             $"Heist Niles 0x{id:x} casts Conversion at 0x{pick:x} with skill 0x{skill:x}, cooldown {conversion.Cooldown:0.#} s");
     }
 
@@ -191,9 +193,36 @@ static partial class HeistWingGuards
         m is { Hostile: true, Dead: false, Life: > 0, WorldHidden: false, Asleep: false, Invulnerable: false, ScriptHeld: false }
         && m.Rarity != MonsterRarity.Unique && m.Effects[Stat.CannotBeConvertedOrDominated] == 0;
 
+    // A wing's converted enemy and the area time its conversion ends. In the instance, so it still dies when the
+    // player has left the wing or the module was reloaded meanwhile.
+    static string Converted(int wing) => $"Heist.converted.{wing}";
+
+    static async Task ConversionTick(Player player, double dt)
+    {
+        if (player.Closed || player.LeavingArea || player.Paused || !IsMonsterRunner(player)
+            || HeistTrip.Current(player) is not { } run) return;
+        var instance = player.Instance;
+        foreach (var plan in run.Wings)
+        {
+            string key = Converted(plan.WingIndex);
+            if (!instance.ContentState.TryGetValue(key, out var held)) continue;
+            // Dies just before the conversion would hand the enemy back to its own side.
+            if (held.Split(' ') is [var target, var until] && uint.TryParse(target, out uint id)
+                && double.TryParse(until, CultureInfo.InvariantCulture, out double end))
+            {
+                if (AreaTime(player) < end - CrewTick) continue;
+                instance.ContentState.TryRemove(key, out _);
+                await KillConverted(player, id);
+                if (player.Closed || player.LeavingArea || instance != player.Instance) return;
+            }
+            else instance.ContentState.TryRemove(key, out _);
+        }
+    }
+
     // The converted enemy dies where it stands and counts as a kill by the crew.
     static async Task KillConverted(Player player, uint id)
     {
+        var instance = player.Instance;
         SpawnedMonster? body;
         using (ProjectileMutation(player))
         {
@@ -206,6 +235,7 @@ static partial class HeistWingGuards
         }
         Console.WriteLine($"[heist] Niles' converted 0x{id:x} dies");
         await SendWorldRecord(player, id, InstanceProtocol.LifeUpdate(id, 0), $"0x01b1 Heist converted 0x{id:x} dies");
+        if (player.Closed || player.LeavingArea || instance != player.Instance) return;
         await MonsterKilled(player, id, body, byMinion: true, byHit: false);
     }
 

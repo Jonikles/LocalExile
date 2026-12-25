@@ -395,7 +395,8 @@ public sealed partial class HeistModule : IModule
     // Heist notices are the client's own messages (S→C 0x18), never chat lines the server writes. 1-based BackendErrors
     // ids (0-based row + 1): PartyPromotionRequired "You cannot perform this operation because you are not the party
     // leader"; HeistHubAccessError "You must use a Rogue's Marker to access the Rogues' Harbour.".
-    internal const ushort PartyPromotionRequired = 33 + 1, HeistHubAccessError = 546 + 1;
+    // MapDeviceCreateInstanceFailed "Activation failed. Unable to open portals to area.".
+    internal const ushort PartyPromotionRequired = 33 + 1, MapDeviceCreateInstanceFailed = 132 + 1, HeistHubAccessError = 546 + 1;
 
     /// <summary>A <c>BackendErrors</c> message by its 1-based id.</summary>
     internal static Task SendBackendError(Player player, ushort id, string label) =>

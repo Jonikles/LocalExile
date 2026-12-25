@@ -38,6 +38,8 @@ static partial class HeistWingGuards
         module.Lifetime.Own(MonsterModEffects.HandOverMore([Stat.HeistMonsterLifePlusPctFinalFromSextant], []));
         GameEvents.MapOpening.Add(module.Manifest.Id, PrepareSoldier);
         GameEvents.AreaTick.Add(module.Manifest.Id, SoldierTick);
+        GameEvents.AreaTick.Add(module.Manifest.Id, start => HeistTables.IsMissionArea(start.Layout.Id, start.Layout.Hash)
+            ? ConversionTick : null);
         GameEvents.Experience.Add(module.Manifest.Id, gain =>
         {
             if (!HeistTables.MissionAreaHashes.Contains(gain.Player.Layout.Hash)
@@ -609,7 +611,8 @@ static partial class HeistWingGuards
         // The signer may have left partway through broadcasting the alarm.
         if (duty.Waves is not null && !duty.Alerted) await Alert(player, plan);
         if (!Current()) return;
-        SupportCrew(player, plan, duty, dt);
+        await SupportCrew(player, plan, duty, dt);
+        if (!Current()) return;
         await Step(player, plan, duty, dt);
         if (instance != player.Instance || instance != leader.Instance || player.LeavingArea || leader.LeavingArea) return;
         int place = 0;
@@ -1287,8 +1290,6 @@ static partial class HeistWingGuards
             await March(player, duty);
             return;
         }
-        await HeistHazards.ShutExits(player, plan);
-        if (player.Closed || player.LeavingArea || instance != player.Instance) return;
         if (duty.Next >= waves.Length || (duty.Remaining -= dt) > 0) return;
         // Estimated stagger. Queue one room at a time from the target back
         // towards the exit, never another full alarm wave on host handoff.
