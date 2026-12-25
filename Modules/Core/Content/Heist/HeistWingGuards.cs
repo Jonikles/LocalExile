@@ -25,9 +25,16 @@ static partial class HeistWingGuards
         _ => true,
     };
 
+    // The guards' own big attacks (HeistTemplar rows with a cast time and a cooldown). The kit builder
+    // leaves out every GA row, because most are payloads that another skill sets off.
+    static bool AdmitEffect(MonsterCatalog.Variety type, int _, string? effect) =>
+        type.Id.StartsWith("Metadata/Monsters/LeagueHeist/", StringComparison.Ordinal)
+        && effect is "GAHeistTemplarHeavyStrike" or "GAHeistTemplarMelee2HSlam" or "GAHeistTemplarMelee2HSlamMiniboss";
+
     public static void Register(IModuleContext module)
     {
         module.Lifetime.Own(MonsterKitHooks.AddEffectFilter(AllowEffect));
+        module.Lifetime.Own(MonsterKitHooks.AddEffectAdmission(AdmitEffect));
         module.Lifetime.Own(MonsterModEffects.HandOverMore([Stat.HeistMonsterLifePlusPctFinalFromSextant], []));
         GameEvents.MapOpening.Add(module.Manifest.Id, PrepareSoldier);
         GameEvents.AreaTick.Add(module.Manifest.Id, SoldierTick);

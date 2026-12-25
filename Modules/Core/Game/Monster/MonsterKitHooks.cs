@@ -110,6 +110,7 @@ public static class MonsterKitHooks
 
     static readonly Lock Gate = new();
     static ImmutableArray<EffectFilter> effectFilters = [];
+    static ImmutableArray<EffectFilter> effectAdmissions = [];
     static ImmutableArray<ComboBindingProvider> comboProviders = [];
     static ImmutableArray<ClipEventObserver> clipObservers = [];
     static ImmutableArray<ActionLifecycleObserver> actionObservers = [];
@@ -175,6 +176,29 @@ public static class MonsterKitHooks
                 var updated = effectFilters.Remove(filter, ReferenceEqualityComparer.Instance);
                 if (updated == effectFilters) return;
                 effectFilters = updated;
+                Interlocked.Increment(ref effectFilterVersion);
+            }
+        });
+    }
+
+    /// <summary>Lets a module put a skill into ordinary kits whose id prefix (GA, GS, GT, EAS) marks it as another
+    /// skill's payload. Every other exclusion still applies.</summary>
+    public static IDisposable AddEffectAdmission(EffectFilter admit)
+    {
+        ArgumentNullException.ThrowIfNull(admit);
+        admit = Registration(admit);
+        lock (Gate)
+        {
+            effectAdmissions = effectAdmissions.Add(admit);
+            Interlocked.Increment(ref effectFilterVersion);
+        }
+        return new Token(() =>
+        {
+            lock (Gate)
+            {
+                var updated = effectAdmissions.Remove(admit, ReferenceEqualityComparer.Instance);
+                if (updated == effectAdmissions) return;
+                effectAdmissions = updated;
                 Interlocked.Increment(ref effectFilterVersion);
             }
         });
@@ -333,6 +357,15 @@ public static class MonsterKitHooks
         for (int i = 0; i < list.Length; i++)
             if (!list[i](variety, effect, effectId)) return false;
         return true;
+    }
+
+    /// <summary>True if a module put <paramref name="effect"/> into ordinary kits with <see cref="AddEffectAdmission"/>.</summary>
+    public static bool IsEffectAdmitted(MonsterCatalog.Variety variety, int effect, string? effectId)
+    {
+        var list = effectAdmissions;
+        for (int i = 0; i < list.Length; i++)
+            if (list[i](variety, effect, effectId)) return true;
+        return false;
     }
 
     /// <summary>Collects any module-supplied clip-event → child-GE bindings for <paramref name="parentEffect"/>.</summary>
@@ -779,6 +812,7 @@ public static class MonsterKitHooks
         lock (Gate)
         {
             effectFilters = [];
+            effectAdmissions = [];
             comboProviders = [];
             clipObservers = [];
             actionObservers = [];
