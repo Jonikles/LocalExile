@@ -741,7 +741,8 @@ Verified wire layouts in 3.29.3c/d `Client/Game.exe`:
   On Trial Run (seed 410868117), Karst’s plan cost seven Markers. The guest sees the same operation
   and pays nothing. Contraband becomes safe on extraction. Each player can earn XP once per wing.
 - The `HeistPlugin` state (2373, factory `0x141d92b30`, reader `0x1424c0ff0`) starts with a little-endian seed,
-  then single-byte generation format, contract row, objective row and wing count. Each wing uses the blueprint
+  then single-byte generation format, contract row, objective row and wing count. The contract row also picks the
+  lockdown banner: a `HeistQuestContracts` row with a `WorldAreasKey` shows 5317, "Fight through the Lockdown". Each wing uses the blueprint
   reader `0x1424c1bb0`. Each hired rogue and the final area have a u8 count of LE (u32 stat, i32 value) pairs.
   The third `0x001d` list (`0x142148840`, +0x138) groups compact stats by terrain record, retaining empty groups.
   A plan with zero wings fails in `0x141f44270`.

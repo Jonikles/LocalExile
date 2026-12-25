@@ -302,7 +302,7 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Smuggler's Caches in maps: area modifiers can add caches, scale Rogue Markers and Blueprint chances as caches open,
   and drop fully revealed Blueprints. Guarded caches open after their Heist patrol is defeated. Open caches stay open
   on re-entry. Map monsters drop Rogue's Markers only while the map has a Smuggler's Cache (not campaign or maps
-  without the encounter); the hardcoded map-monster rate/stack curve moved to `loot_constants`.
+  without the encounter), and the Atlas marker stack size applies to those too (not checked live); the hardcoded map-monster rate/stack curve moved to `loot_constants`.
   Every cache drops at least one regular contract; Atlas and league scaling only add more (not checked live).
   From level 50 each of those contracts can be a blueprint instead, not beside it (the 15% chance is ESTIMATED).
   ESTIMATED: below level 48 (Act 6 caches at 45-47) the contract is a Bunker or Underbelly at the area's level.
@@ -328,7 +328,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   animation's remove_blocking event on, stay open on re-entry, and escape-route security doors close at lockdown.
   The rogue walks to the job, plays its HeistLockPick-action skill under the client's progress bar, and a hit sets
   the job back 2 s. A room's job walls (Demolition, Brute Force, Engineering bridge) block their model's Hull until
-  the job is done. Chests raise the alert by HeistChests.Weight as the client previews it.
+  the job is done. Military guards also use their heavy strike and two-handed slam. Chests raise the alert by HeistChests.Weight as the client previews it.
   The escape route ladder shows its minimap icon. The harbour mission portal plays its opening and closing animation
   and can be re-entered; a Rogue's Marker portal closes once used.
   Signing takes the contract and its Markers; the portal stays across leaving the harbour and a relog.
