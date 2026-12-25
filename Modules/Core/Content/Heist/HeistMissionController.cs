@@ -195,10 +195,9 @@ public sealed class HeistMissionController
     {
         var plan = HeistTrip.WingAt(p);
         var state = plan is null ? null : For(p, plan);
-        // Outside a wing (the entrance, reached again through the escape route) the bar keeps the wing's alert
-        // instead of dropping to 0; with several wings it shows the highest.
-        float alert = state?.AlertLevel ?? HeistTrip.Current(p)?.Wings
-            .Select(w => For(p, w).AlertLevel).DefaultIfEmpty(0).Max() ?? 0;
+        // Outside a wing (the entrance, reached again through the escape route) the bar reads 0; the wing keeps its
+        // level, so the bar shows it again on the way back in.
+        float alert = state?.AlertLevel ?? 0;
         await HeistAlertModifiers.Apply(p, plan, state);
         // Outside the wing (the entrance, or after the escape route's teleport) the HUD
         // still follows a wing that locked down, so the bar must not return there either.

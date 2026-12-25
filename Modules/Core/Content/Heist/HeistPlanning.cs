@@ -58,7 +58,7 @@ public static class HeistPlanning
         byte bag = move.FromExpanded ? PlayerInventories.ExpandedInventory : PlayerInventories.MainInventory;
         byte from = move.Into ? bag : slot, to = move.Into ? slot : bag;
         var items = ItemsOf(p);
-        InventoryItem? placed = null;
+        InventoryItem? placed = null, displaced = null;
         Saves.Atomically(() =>
         {
             if (!Current(p) || p.PlayerLife == 0 || p.PendingTransfer is not null || !HeistTables.IsRogueHarbour(p.Layout.Id)
@@ -72,8 +72,20 @@ public static class HeistPlanning
                 || move.Into && Refusal(p, slot, source.Item) is not null)
                 return;
 
-            // No swap or partial transfer. Reserve a real destination before removing the original id.
-            if (move.Into && items.Items(slot).Count != 0) return;
+            // A filled slot swaps: its item goes to the clicked item's place in the bag.
+            if (move.Into && items.Items(slot).FirstOrDefault() is { } old)
+            {
+                if (old.Item.Reservation is not null || items.IsOffered(old.Id) || ShapeOf(old.Item) is not { } oldShape
+                    || oldShape.Width > shape.Width || oldShape.Height > shape.Height
+                    || GameEvents.FirstInventoryRefusal(p, slot, source.Item, old, old.X, old.Y) is not null
+                    || GameEvents.FirstInventoryRefusal(p, from, old.Item, source, source.X, source.Y) is not null
+                    || items.Remove(from, source.Id) is not { } incoming || items.Remove(slot, old.Id) is not { } outgoing) return;
+                placed = items.Put(slot, incoming with { X = old.X, Y = old.Y });
+                displaced = items.Put(from, outgoing with { X = source.X, Y = source.Y });
+                return;
+            }
+
+            // No partial transfer. Reserve a real destination before removing the original id.
             var cell = items.FreeCell(to, shape.Width, shape.Height, ShapeOf);
             if (cell is null && !move.Into && !move.FromExpanded && ExpandedInventoryGranted(p))
             {
@@ -86,9 +98,9 @@ public static class HeistPlanning
         });
         if (placed is null) return true;
         await PlayerOf(p).Send(InstanceItems.InventoryChange(PlayerInventories.InventoryId(from), items.NextRevision(from),
-            [placed.Id], []), $"Heist remove {placed.Id} from row {from}");
+            [placed.Id], displaced is null ? [] : [displaced]), $"Heist remove {placed.Id} from row {from}");
         await PlayerOf(p).Send(InstanceItems.InventoryChange(PlayerInventories.InventoryId(to), items.NextRevision(to),
-            [], [placed]), $"Heist place {placed.Id} in row {to}");
+            displaced is null ? [] : [displaced.Id], [placed]), $"Heist place {placed.Id} in row {to}");
         await GameEvents.RunInventoryChanged(p, from);
         await GameEvents.RunInventoryChanged(p, to);
         await HeistProgress.SendState(p, reason: "planning slot changed");
