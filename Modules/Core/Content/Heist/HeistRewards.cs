@@ -398,7 +398,7 @@ static class HeistRewards
         long percent = Math.Max(0L, 100L + stats.GetValueOrDefault(Stat.HeistCoinsFromMonstersPlusPct));
         // Atlas "increased Stack size of Rogue's Markers found in your Maps", a separate factor as in the Smuggler's Cache.
         long stackPercent = Math.Max(0L, 100L + stats.GetValueOrDefault(Stat.MapRogueMarkersStackSizePlusPct));
-        long scaled = (baseCount + extra) * percent / 100L * stackPercent / 100L;
+        long scaled = Math.Min((baseCount + extra) * percent / 100L, MaxMapMarkerStack) * stackPercent / 100L;
         int count = (int)Math.Clamp(scaled, 0, MaxMapMarkerStack);
         if (count > 0) roll.Stacks.Add((coin.Id, count));
     }
