@@ -41,6 +41,7 @@ public static class HeistTables
     public sealed record RevealerInfo(byte Row, int NpcRow, int DiscountPct);
     public sealed record EquipmentRequirement(int BaseItemTypeRow, int? RequiredJob, int RequiredLevel);
     public sealed record BlueprintAreaInfo(int BaseRow, int[] Jobs);
+    public sealed record BlueprintRewardRoomInfo(int Row, int MinLevel, int MaxLevel, int Weight, HashSet<int> Jobs, bool HardModeOnly);
 
     public static RogueInfo[] Rogues { get; private set; } = [];
     public static RevealerInfo[] Revealers { get; private set; } = [];
@@ -50,6 +51,7 @@ public static class HeistTables
     public static HashSet<ushort> MissionAreaHashes { get; private set; } = [];
     public static byte EscapeRoomRow { get; private set; } = 0xff;
     public static BlueprintAreaInfo[] BlueprintAreas { get; private set; } = [];
+    public static BlueprintRewardRoomInfo[] BlueprintRewardRooms { get; private set; } = [];
     public static int[] RogueUnlockFlags { get; private set; } = [];
     public static Dictionary<int, byte> RevealerByNpcRow { get; private set; } = [];
 
@@ -129,9 +131,19 @@ public static class HeistTables
         EquipmentByBaseRow = equip;
 
         byte escape = 0xff;
+        var rewardRooms = new List<BlueprintRewardRoomInfo>();
         foreach (var r in ClientTables.TableOrEmpty("HeistChestRewardTypes"))
-            if (r.Text("Id") == "EscapeRoom" && r.Index <= byte.MaxValue) escape = (byte)r.Index;
+        {
+            string rid = r.Text("Id") ?? "";
+            if (rid == "EscapeRoom" && r.Index <= byte.MaxValue) { escape = (byte)r.Index; continue; }
+            int weight = r.IntOrNull("Weight") ?? 0;
+            if (weight <= 0 || r.Index >= 128) continue;
+            rewardRooms.Add(new(r.Index, r.IntOrNull("MinLevel") ?? 0, r.IntOrNull("MaxLevel") ?? 100,
+                weight, r.Ints("HeistJobsKey").ToHashSet(),
+                r.Int("__col11") == 2));
+        }
         EscapeRoomRow = escape;
+        BlueprintRewardRooms = [.. rewardRooms];
 
         var areaIds = new HashSet<string>(StringComparer.Ordinal);
         var areaHashes = new HashSet<ushort>();
