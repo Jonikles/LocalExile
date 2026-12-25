@@ -285,11 +285,15 @@ static partial class HeistHazards
             var mission = missions.For(p.Instance, plan);
             int alert = mission.LockdownFinished || HeistExtraction.Taken(p.Instance, plan) ? 2 : mission.LockdownActive ? 1 : 0;
             if (alert == wing.LightAlert) continue;
-            wing.LightAlert = alert;
+            var instance = p.Instance;
             var machine = Light(alert, wing.LightEmerged |= alert == 1);
             foreach (var (id, _) in wing.Lights)
-                if (p.Area.Objects.Has(id))
-                    await SendWorldRecord(p, id, InstanceEntities.StateMachineUpdate(id, (byte)Array.IndexOf(Prop, "StateMachine"), machine), null);
+            {
+                if (!p.Area.Objects.Has(id)) continue;
+                await SendWorldRecord(p, id, InstanceEntities.StateMachineUpdate(id, (byte)Array.IndexOf(Prop, "StateMachine"), machine), null);
+                if (instance != p.Instance || p.LeavingArea || p.Closed) return;
+            }
+            wing.LightAlert = alert;
             Console.WriteLine($"[gateway] Heist wing {plan.WingIndex} alarm lights: heist_alert {alert} on {wing.Lights.Count}");
         }
     }
@@ -391,6 +395,8 @@ static partial class HeistHazards
             ? (p, dt) => Tick(p, missions) : null);
         GameEvents.AreaTick.Add(module.Manifest.Id, start => HeistTables.IsMissionArea(start.Layout.Id, start.Layout.Hash)
             ? (p, dt) => Lights(p, missions) : null);
+        GameEvents.AreaTick.Add(module.Manifest.Id, start => HeistTables.IsMissionArea(start.Layout.Id, start.Layout.Hash)
+            ? (p, dt) => ShutExits(p) : null);
     }
 
     // A job order (jobRequest) leaves the player where it stands: only the rogue walks.
@@ -498,9 +504,10 @@ static partial class HeistHazards
                     && tile.Y / 23 >= room.Y && tile.Y / 23 < room.Y + room.Height)) continue;
                 string name = tile.Type[(tile.Type.LastIndexOf('/') + 1)..];
                 string key = $"Heist.exit.{plan.WingIndex}.{name}.{tile.X}.{tile.Y}";
+                if (DescribeExit(0, tile, name) is not { } exit) continue;
                 if (!instance.ContentState.TryGetValue(key, out var existing) || !uint.TryParse(existing, out uint id)
                     || !p.Area.Objects.Has(id)) id = instance.World.TakeObjectId();
-                if (DescribeExit(id, tile, name) is not { } exit) continue;
+                exit = exit with { Id = id };
                 // The other exits stay as the wave left them. A portal closes again after its wave: one left
                 // open from before a reload closes on the next step.
                 exit.IsOpen = instance.HasState(key + ".open");
@@ -591,22 +598,24 @@ static partial class HeistHazards
         finally { table.Gate.Release(); }
     }
 
-    /// <summary>Closes the portal spawners whose waves have walked out.</summary>
-    public static async Task ShutExits(Player p, HeistContractPlan plan)
+    // Closes the portal spawners whose waves have walked out, also in a wing the player has left.
+    static async Task ShutExits(Player p)
     {
         var instance = p.Instance;
+        if (!IsMonsterRunner(p) || p.Paused || p.LeavingArea || p.Closed) return;
         if (!ExitTables.TryGetValue(instance, out var table) || Volatile.Read(ref table.Portals) == 0) return;
         await table.Gate.WaitAsync();
         try
         {
-            if (instance != p.Instance || !table.Wings.TryGetValue(plan.WingIndex, out var exits)) return;
             double now = AreaTime(p);
+            foreach (var (wing, exits) in table.Wings)
             foreach (var exit in exits)
             {
+                if (instance != p.Instance || p.LeavingArea || p.Closed) return;
                 if (exit.ShutAt <= 0 || exit.ShutAt > now) continue;
                 exit.IsOpen = false;
                 exit.ShutAt = 0;
-                instance.ClearState($"Heist.exit.{plan.WingIndex}.{exit.Name}.{exit.Tile.X}.{exit.Tile.Y}.open");
+                instance.ClearState($"Heist.exit.{wing}.{exit.Name}.{exit.Tile.X}.{exit.Tile.Y}.open");
                 await SendWorldRecord(p, exit.Id, InstanceEntities.StateMachineUpdate(exit.Id,
                     (byte)Array.IndexOf(exit.Parts, "StateMachine"), exit.Closed), $"Heist exit {exit.Name} 0x{exit.Id:x} closes");
             }
