@@ -75,7 +75,8 @@ public static class HeistPlanning
             // A filled slot swaps: its item goes to the clicked item's place in the bag.
             if (move.Into && items.Items(slot).FirstOrDefault() is { } old)
             {
-                if (old.Item.Reservation is not null || items.IsOffered(old.Id) || ShapeOf(old.Item) is not { } oldShape
+                if (GameEvents.HoldsItems(p, slot) || old.Item.Reservation is not null || items.IsOffered(old.Id)
+                    || ShapeOf(old.Item) is not { } oldShape
                     || oldShape.Width > shape.Width || oldShape.Height > shape.Height
                     || GameEvents.FirstInventoryRefusal(p, slot, source.Item, old, old.X, old.Y) is not null
                     || GameEvents.FirstInventoryRefusal(p, from, old.Item, source, source.X, source.Y) is not null

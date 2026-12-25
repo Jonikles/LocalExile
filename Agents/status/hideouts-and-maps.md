@@ -332,7 +332,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   The escape route ladder shows its minimap icon. The harbour mission portal plays its opening and closing animation
   and can be re-entered; a Rogue's Marker portal closes once used.
   Signing takes the contract and its Markers; the portal stays across leaving the harbour and a relog.
-  A wing starts with its map revealed. The alert bar reads 0 at the entrance and gets the wing's level back inside; Ctrl + click swaps a contract with the one in the slot.
+  A wing starts with its map revealed. The alert bar reads 0 at the entrance and gets the wing's level back inside; Ctrl + click swaps a contract or blueprint with the one in its slot.
   Chests open in place and drop their loot at their model's drop_loot event.
   Chest item counts, unidentified gear, gem quality and essence/oil stacks: Estimated from retail samples
   (not checked live).
